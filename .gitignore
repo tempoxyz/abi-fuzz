@@ -1,0 +1,16 @@
+/target/
+
+# Local editor and OS noise.
+.DS_Store
+*.swp
+*.swo
+
+# Local environment files.
+.env
+.env.*
+
+# Generated coverage/profiling output.
+coverage/
+*.profraw
+*.profdata
+lcov.info
