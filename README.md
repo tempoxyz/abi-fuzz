@@ -32,7 +32,7 @@ let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 | `trait Generator` | Produce a `DynSolValue` from a `DynSolType`. |
 | `trait Mutator` | Mutate an existing `DynSolValue` in a type-preserving way. |
 | `RandomGenerator` | Uniform, mixed, or dictionary-biased sampling over ABI type domains. |
-| `EchidnaGenerator` | Echidna-style integer bucket sampling. |
+| `EchidnaGenerator` | Echidna-inspired integer bucket weights; [output distributions differ](docs/ECHIDNA_SAMPLING.md). |
 | `ScheduledMutator` | Pick a uniformly random number of inner mutators per call (LibAFL `StdScheduledMutator`). |
 | `RecursiveMutator` / `SpliceMutator` | Type-preserving value mutation and dictionary-backed subtree splicing. |
 | `Dictionary` / `TokenSet` | Typed value dictionaries for generation and mutation bias. |
