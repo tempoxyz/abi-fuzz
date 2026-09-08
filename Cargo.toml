@@ -9,16 +9,23 @@ repository = "https://github.com/tempoxyz/abi-fuzz"
 keywords = ["ethereum", "abi", "fuzzing", "evm", "solidity"]
 categories = ["development-tools::testing"]
 
+[[bin]]
+name = "abi-fuzz"
+path = "src/bin/abi-fuzz.rs"
+required-features = ["cli"]
+
 [dependencies]
 alloy-dyn-abi = { version = "1.5", features = ["eip712"] }
 alloy-json-abi = "1.5"
 alloy-primitives = "1.5"
-rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 libafl_bolts = { version = "0.15.4", default-features = false, optional = true }
+clap = { version = "4.5", features = ["derive"], optional = true }
 
 [features]
 default = []
+cli = ["dep:clap"]
 # Adapters that bridge abi-fuzz primitives to a `libafl_bolts::rands::Rand`
 # RNG, so LibAFL-driven fuzzers can drive `Generator`/`Mutator`/`ListMutator`
 # without each call site re-implementing the wrapper.
