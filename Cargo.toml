@@ -13,17 +13,5 @@ categories = ["development-tools::testing"]
 alloy-dyn-abi = { version = "1.5", features = ["eip712"] }
 alloy-json-abi = "1.5"
 alloy-primitives = "1.5"
-rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
-libafl_bolts = { version = "0.15.4", default-features = false, optional = true }
-
-[features]
-default = []
-# Adapters that bridge abi-fuzz primitives to a `libafl_bolts::rands::Rand`
-# RNG, so LibAFL-driven fuzzers can drive `Generator`/`Mutator`/`ListMutator`
-# without each call site re-implementing the wrapper.
-libafl = ["dep:libafl_bolts"]
-
-[dev-dependencies]
-rand = { version = "0.9", features = ["std", "std_rng", "small_rng"] }
-alloy-dyn-abi = { version = "1.5", features = ["arbitrary"] }
