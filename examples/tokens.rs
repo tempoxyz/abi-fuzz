@@ -249,7 +249,7 @@ impl<T: Tokens> NeighborhoodExpander<T> {
 
     fn expand_int(&self, bits: usize, rng: &mut dyn RngCore) -> Option<DynSolValue> {
         let seed = self.any_int(rng)?;
-        let delta = I256::try_from(rng.random_range(0..=3i64) as i64).ok()?;
+        let delta = I256::try_from(rng.random_range(0..=3i64)).ok()?;
         let candidate = if rng.random::<bool>() {
             seed.saturating_add(delta)
         } else {

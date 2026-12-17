@@ -17,11 +17,11 @@ abi-fuzz = "0.1"
 ```
 
 ```rust
-use abi_fuzz::{Generator, RandomGenerator};
+use abi_fuzz::{Generator, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
 let func = Function::parse("transfer(address,uint256)")?;
-let mut rng = rand::rng();
+let mut rng = abi_fuzz::Runner::random();
 let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 ```
 
@@ -29,6 +29,9 @@ let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 
 | Item | Purpose |
 |---|---|
+| `Catalog<I>` | Cache ABI input types and look up every function matching a selector. |
+| `resources::Index<K, C>` | Look up calls that produce or consume a resource kind. |
+| `resource_schema!` | Declare typed tables and enumerate resources defined by the input. |
 | `trait Generator` | Produce a `DynSolValue` from a `DynSolType`. |
 | `trait Mutator` | Mutate an existing `DynSolValue` in a type-preserving way. |
 | `RandomGenerator` | Uniform, mixed, or dictionary-biased sampling over ABI type domains. |

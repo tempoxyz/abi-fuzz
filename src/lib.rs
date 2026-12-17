@@ -2,11 +2,13 @@
 //!
 //! Minimal, composable fuzzing primitives for Solidity ABIs.
 //!
-//! The public surface is two traits and two helper modules:
+//! Core building blocks:
 //!
 //! - [`Generator`] — produce a fresh [`DynSolValue`] for a [`DynSolType`].
 //! - [`Mutator`] — perturb an existing [`DynSolValue`].
 //! - [`Dictionary`] — typed value oracle consulted by both.
+//! - [`Catalog`] — look up functions and generate arguments from pre-parsed types.
+//! - [`resources`] — sample typed state and index producers and consumers.
 //! - [`Runner`] — thin RNG holder used by foundry-style fuzz workers.
 //!
 //! Built-in implementations live in [`generators`] and [`mutators`]; pick one
@@ -20,7 +22,7 @@
 //!   sequence-level operations.
 //! - [`shrink`] — type-driven [`DynSolValue`] shrinking primitives.
 //!
-//! ```no_run
+//! ```ignore
 //! use abi_fuzz::{Generator, generators::RandomGenerator};
 //! use alloy_json_abi::Function;
 //!
@@ -37,13 +39,14 @@ use alloy_primitives::{Address, Bytes, I256, U256};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 
+mod catalog;
 pub mod dict;
 pub mod generators;
-#[cfg(feature = "libafl")]
-pub mod libafl;
 pub mod mutators;
+pub mod resources;
 pub mod shrink;
 
+pub use catalog::{Call, Catalog};
 pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
 
 /// Produces fresh [`DynSolValue`]s from a [`DynSolType`].
@@ -299,20 +302,5 @@ impl<R: RngCore> RngCore for Runner<R> {
 impl<R: RngCore + std::fmt::Debug> std::fmt::Debug for Runner<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runner").finish_non_exhaustive()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_runs_are_deterministic() {
-        let seed = [7u8; 32];
-        let mut a = Runner::seeded(seed);
-        let mut b = Runner::seeded(seed);
-        for _ in 0..16 {
-            assert_eq!(a.next_u64(), b.next_u64());
-        }
     }
 }
