@@ -5,9 +5,10 @@
 //!
 //! Each function takes a [`RngCore`] directly and returns a primitive value.
 //! For full type dispatch (composites, arrays, structs) use
-//! [`crate::RandomGenerator::generate`] — that is the single canonical entry
+//! [`Generator::generate`](crate::Generator::generate) on
+//! [`crate::generators::RandomGenerator`] — that is the single canonical entry
 //! point. Custom generators that want to override only specific types should
-//! hold a [`crate::RandomGenerator`] field and delegate to it.
+//! hold a [`crate::generators::RandomGenerator`] field and delegate to it.
 
 use alloy_primitives::{Address, B256, Bytes, Function as SolFunction, I256, U256};
 use rand::{Rng, RngCore};

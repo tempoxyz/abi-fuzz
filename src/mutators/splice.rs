@@ -8,9 +8,9 @@
 //! Mirrors LibAFL's `NautilusSpliceMutator`:
 //! [grammartec/mutator.rs#L143](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
 //!
-//! Unlike [`crate::RecursiveMutator`], this mutator does **not** invent new
+//! Unlike [`crate::mutators::RecursiveMutator`], this mutator does **not** invent new
 //! values out of thin air — it only splices in what the dictionary already
-//! knows. Compose the two together (e.g. via [`crate::ScheduledMutator`]) to
+//! knows. Compose the two together (e.g. via [`crate::mutators::ScheduledMutator`]) to
 //! get both "splice known good" and "perturb existing" behaviours.
 
 use crate::{Dictionary, Mutator};

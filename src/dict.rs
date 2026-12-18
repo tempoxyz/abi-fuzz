@@ -2,15 +2,15 @@
 //! "interesting" values.
 //!
 //! The trait is consulted from two places in the library:
-//! 1. [`crate::RandomGenerator`] — at every `generate(ty, rng)` call. With
-//!    probability [`crate::RandomGenerator::dict_bias`] the dictionary is
+//! 1. [`crate::generators::RandomGenerator`] — at every `generate(ty, rng)` call. With
+//!    probability [`crate::generators::RandomGenerator::dict_bias`] the dictionary is
 //!    queried first; only on `None` does the generator fall back to its
 //!    type-driven random sampling. This is the leaf bias that front-loads
 //!    source literals, push-bytes, prior call args, and decoded return values
 //!    into the very first generated input. Echidna's default `dictFreq` is
 //!    `0.40` (40% dict / 60% random); foundry uses `100` (always-dict,
 //!    fall-through on miss) — pick whatever fits your workload.
-//! 2. [`crate::SpliceMutator`] — at every `mutate(ty, value, rng)` call. A
+//! 2. [`crate::mutators::SpliceMutator`] — at every `mutate(ty, value, rng)` call. A
 //!    uniformly random node is selected from the input value tree and replaced
 //!    with `dict.sample(node_ty, rng)` (Nautilus-style typed subtree splice).
 //!
