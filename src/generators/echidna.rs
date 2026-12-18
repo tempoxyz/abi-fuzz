@@ -1,5 +1,6 @@
-//! [`EchidnaGenerator`] — port of Echidna's `getRandomUint` / `getRandomInt`
-//! weighted-bucket samplers (`lib/Echidna/ABI.hs`).
+//! [`EchidnaGenerator`] — weighted-bucket int/uint sampler using the
+//! distribution Echidna describes for `getRandomUint` / `getRandomInt` in
+//! `lib/Echidna/ABI.hs`.
 //!
 //! Optional alternative to [`crate::generators::RandomGenerator`]'s default
 //! uniform distribution. Same `Generator` trait — drop in wherever a generator
