@@ -1,7 +1,6 @@
 # Pull-API worked example: `SeqMutator` + `TxMutator`
 
-Companion to [`FAZI_LESSONS.md`](../docs/FAZI_LESSONS.md) § 2 ("Pull-API design"). That doc argues the
-*shape* of the boundary; this one shows the concrete fix for foundry's
+Shows the concrete pull-API fix for foundry's
 `new_inputs` corpus-mutation loop, where push-leakage hides as
 closures-rebuilt-per-call.
 
@@ -356,8 +355,7 @@ pulls from the three-tier `Tiered<StaticTokens, TokenSet, TokenSet>` via
 the existing `Dictionary` consultation at
 [generators/mod.rs:77](../src/generators/mod.rs#L77).
 The per-iteration handshake (`reset_local` / `feed_local` / `promote_used`)
-is identical to the foundry loop in
-[`FAZI_LESSONS.md`](../docs/FAZI_LESSONS.md) § 2 — `TxMutator` owns the `RandomGenerator`, so the
+is identical to the foundry loop — `TxMutator` owns the `RandomGenerator`, so the
 methods forward as `self.tx_mutator.rand_gen.reset_local()` etc., or even
 better, expose them as methods on `TxMutator` itself:
 
@@ -407,7 +405,3 @@ bottom with no inline dispatch table.
 
 - [`src/mutators/seq.rs`](../src/mutators/seq.rs) — `ListMutator`, `ListMutation`, `weighted_pick`
 - [`src/lib.rs`](../src/lib.rs) — existing `Generator` / `Mutator` / `Runner` traits
-- [`docs/FAZI_LESSONS.md`](../docs/FAZI_LESSONS.md) — § 2 pull-API motivation and the
-  `Tiered` / `RandomGeneratorBuilder` plumbing this builds on
-- [`docs/LAIN_LESSONS.md`](../docs/LAIN_LESSONS.md) — `Constraints` / `Fixup` traits that follow
-  the same "one stateful object per concern" pattern
