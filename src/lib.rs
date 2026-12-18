@@ -20,14 +20,15 @@
 //! - [`mutators`] — `RecursiveMutator`, `SpliceMutator`, `ScheduledMutator`,
 //!   plus [`mutators::havoc`] byte-level perturbations and [`mutators::seq`]
 //!   sequence-level operations.
-//! - [`shrink`] — type-driven [`DynSolValue`] shrinking primitives.
+//! - [`shrink`] — placeholder for type-driven [`DynSolValue`] shrinking
+//!   primitives (currently empty).
 //!
-//! ```ignore
+//! ```
 //! use abi_fuzz::{Generator, generators::RandomGenerator};
 //! use alloy_json_abi::Function;
 //!
 //! let func = Function::parse("transfer(address,uint256)").unwrap();
-//! let mut rng = rand::rng();
+//! let mut rng = abi_fuzz::Runner::random();
 //! let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 //! ```
 
@@ -48,6 +49,11 @@ pub mod shrink;
 
 pub use catalog::{Call, Catalog};
 pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
+
+/// Compiles the README's Rust snippets as doctests so they stay in sync with the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 /// Produces fresh [`DynSolValue`]s from a [`DynSolType`].
 ///
