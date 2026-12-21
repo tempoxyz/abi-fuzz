@@ -3,9 +3,9 @@
 use crate::Mutator;
 use alloy_dyn_abi::{DynSolType, DynSolValue, JsonAbiExt};
 use alloy_json_abi::Function;
-use alloy_primitives::Bytes;
+use alloy_primitives::{Bytes, U256};
 use rand::{Rng, RngCore};
-use std::ops::RangeInclusive;
+use std::{collections::BTreeMap, ops::RangeInclusive};
 
 /// Mutates ABI argument values and calldata with a caller-supplied value mutator.
 #[derive(Debug, Clone)]
@@ -76,5 +76,92 @@ impl<M: Mutator> AbiMutator<M> {
         func.abi_encode_input(&self.mutate_args(&types, values, rng))
             .map(Into::into)
             .map_err(|err| err.to_string())
+    }
+}
+
+/// Changed unsigned IDs during replay, keyed by caller-defined namespace and original ID.
+/// IDs must be unique within a namespace. Sites are positions in the original sequence.
+#[derive(Debug)]
+pub struct IdRemap<TKind, TSite> {
+    changed: BTreeMap<(TKind, U256), (TSite, U256)>,
+}
+
+impl<TKind, TSite> Default for IdRemap<TKind, TSite> {
+    fn default() -> Self {
+        Self {
+            changed: BTreeMap::new(),
+        }
+    }
+}
+
+impl<TKind: Ord, TSite: Ord> IdRemap<TKind, TSite> {
+    /// Whether callers can skip looking up consumer ABIs.
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+
+    /// Record a producer after replay. A repeated producer supersedes its
+    /// previous copy, including when it failed (`None`) or returned its old ID.
+    pub fn record(&mut self, site: TSite, kind: TKind, old: U256, new: Option<U256>) {
+        if let Some(id) = new.filter(|&id| id != old) {
+            self.changed.insert((kind, old), (site, id));
+        } else {
+            self.changed.remove(&(kind, old));
+        }
+    }
+
+    /// Before replaying a consumer, map its top-level uint arguments once.
+    /// Supply one namespace per argument, with `None` for unbound inputs.
+    /// Returns `None` if unchanged, decoding fails, or the input fails to round-trip.
+    pub fn rewrite(
+        &self,
+        site: TSite,
+        function: &Function,
+        calldata: &[u8],
+        kinds: impl IntoIterator<Item = Option<TKind>>,
+    ) -> Option<Bytes> {
+        if self.is_empty() {
+            return None;
+        }
+        let Ok(mut args) = function.abi_decode_input(calldata.get(4..)?) else {
+            return None;
+        };
+        let mut rewritten = false;
+        let mut kinds = kinds.into_iter();
+        for i in 0..args.len() {
+            let kind = kinds.next().flatten();
+            let DynSolValue::Uint(id, bits) = args[i] else {
+                continue;
+            };
+            // Alloy can round-trip dirty high bits on narrow integers.
+            if id.bit_len() > bits {
+                return None;
+            }
+            let Some((producer, new)) = kind.and_then(|kind| self.changed.get(&(kind, id))) else {
+                continue;
+            };
+            // Only already replayed producers are recorded. Check original order too.
+            if producer >= &site || new.bit_len() > bits {
+                continue;
+            }
+            if !rewritten
+                && !function
+                    .abi_encode_input(&args)
+                    .is_ok_and(|bytes| bytes == calldata)
+            {
+                return None;
+            }
+            args[i] = DynSolValue::Uint(*new, bits);
+            rewritten = true;
+        }
+        if !rewritten {
+            return None;
+        }
+        Some(
+            function
+                .abi_encode_input(&args)
+                .expect("only in-range uint values changed")
+                .into(),
+        )
     }
 }

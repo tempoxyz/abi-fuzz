@@ -46,6 +46,7 @@ let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 | `AbiMutator` | Apply a value mutator to function arguments or whole calldata. |
 | `FieldMutator` | Weighted pick of a caller-defined field/action to mutate. |
 | `mutators::seq` | Sequence-level operations (splice, repeat, interleave, delete, swap) for call sequences. |
+| [`ListEdit` / `IdRemap`](examples/dependencies.rs) | Track original positions and repair references to replayed uint IDs. |
 | `mutators::havoc` | Byte-level havoc primitives (bit flips, interesting constants, arithmetic). |
 | `Dictionary` / `TokenSet` / `LayeredDict` | Typed value dictionaries for generation and mutation bias. |
 | `generators::sampler::*` | Per-type sampling functions (`sample_uint`, `sample_bytes`, etc.) so you don't re-derive bit-width math when writing your own generator. |
@@ -55,6 +56,7 @@ let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 ```bash
 cargo test
 cargo run --example tokens
+cargo run --example dependencies
 ```
 
 ## Why composable?

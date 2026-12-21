@@ -5,8 +5,8 @@
 //! the same primitives work for `Vec<u8>` corpora, transaction sequences,
 //! token streams, etc.
 //!
-//! All functions assume non-empty inputs (will panic on empty slices via
-//! `rand::Rng::random_range`); callers must guard at the boundary.
+//! Use [`ListEdit`] to track original positions across in-place mutations.
+//! Guard empty inputs before calling [`splice`], [`repeat`], or [`suffix_replace`].
 
 use rand::{
     Rng, RngCore,
@@ -33,6 +33,86 @@ pub enum ListMutation {
     Swap,
     /// Delete a random position from a sequence.
     Delete,
+}
+
+/// A structural edit with positions in the original list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListEdit {
+    /// Remove one item.
+    Delete(usize),
+    /// Insert extra copies immediately before the original.
+    Repeat {
+        /// Position to copy.
+        index: usize,
+        /// Number of extra copies.
+        count: usize,
+    },
+    /// Exchange two items.
+    Swap(usize, usize),
+}
+
+impl ListEdit {
+    /// Sample an edit without changing the list. Returns `None` for other
+    /// mutations, short lists, or an empty repeat count range.
+    pub fn sample(
+        mutation: ListMutation,
+        len: usize,
+        repeat_count: Range<usize>,
+        rng: &mut dyn RngCore,
+    ) -> Option<Self> {
+        match mutation {
+            ListMutation::Delete if len > 1 => Some(Self::Delete(rng.random_range(0..len))),
+            ListMutation::Swap => random_distinct_pair(0..len, rng).map(|(i, j)| Self::Swap(i, j)),
+            ListMutation::Repeat if len > 0 && !repeat_count.is_empty() => {
+                let count = rng.random_range(repeat_count);
+                // Zero copies historically consumed no position draw.
+                let index = if count == 0 {
+                    0
+                } else {
+                    rng.random_range(0..len)
+                };
+                Some(Self::Repeat { index, count })
+            }
+            _ => None,
+        }
+    }
+
+    /// First position that may change, for replaying only the affected suffix.
+    pub fn start(self) -> usize {
+        match self {
+            Self::Delete(i) | Self::Repeat { index: i, .. } => i,
+            Self::Swap(i, j) => i.min(j),
+        }
+    }
+
+    /// Original position of an item at `index` in the edited list.
+    pub fn origin(self, index: usize) -> usize {
+        match self {
+            Self::Delete(i) if index >= i => index + 1,
+            Self::Repeat { index: i, count } if index > i => index - count.min(index - i),
+            Self::Swap(i, j) if index == i => j,
+            Self::Swap(i, j) if index == j => i,
+            _ => index,
+        }
+    }
+
+    /// Apply in place. All positions must be valid in `items`.
+    pub fn apply<T: Clone>(self, items: &mut Vec<T>) {
+        match self {
+            Self::Delete(i) => {
+                items.remove(i);
+            }
+            Self::Swap(i, j) => items.swap(i, j),
+            Self::Repeat { count: 0, .. } => {}
+            Self::Repeat { index, count: 1 } => items.insert(index, items[index].clone()),
+            Self::Repeat { index, count } => {
+                items.splice(
+                    index..index,
+                    std::iter::repeat_n(items[index].clone(), count),
+                );
+            }
+        }
+    }
 }
 
 /// Default weighted mutation policy for list mutation.
@@ -141,13 +221,6 @@ impl<'a> ListMutator<'a> {
 
         let list = match mutation {
             ListMutation::Splice => splice(list, donor, rng),
-            ListMutation::Repeat => {
-                let Some(range) = positioned_range(list.len(), Position::Any, 1, rng) else {
-                    return Ok(None);
-                };
-                let repetitions = rng.random_range(self.repeat_count.clone());
-                repeat_insert(list, range, repetitions, rng)
-            }
             ListMutation::Interleave => interleave(list, donor, rng),
             ListMutation::Prefix => prefix_replace(list, rng, &mut fresh)?,
             ListMutation::Suffix => suffix_replace(list, rng, &mut fresh)?,
@@ -157,20 +230,15 @@ impl<'a> ListMutator<'a> {
                 mutate_item(&mut out[idx], rng)?;
                 out
             }
-            ListMutation::Swap => {
-                let Some(range) = positioned_range(list.len(), Position::Any, 2, rng) else {
+            ListMutation::Swap | ListMutation::Delete | ListMutation::Repeat => {
+                let Some(edit) =
+                    ListEdit::sample(mutation, list.len(), self.repeat_count.clone(), rng)
+                else {
                     return Ok(None);
                 };
-                swap_distinct(list, range, rng)
-            }
-            ListMutation::Delete => {
-                if list.len() <= 1 {
-                    return Ok(None);
-                }
-                let Some(range) = positioned_range(list.len(), Position::Any, 1, rng) else {
-                    return Ok(None);
-                };
-                delete_at(list, range, rng)
+                let mut out = list.to_vec();
+                edit.apply(&mut out);
+                out
             }
         };
 
@@ -290,11 +358,11 @@ pub fn repeat_insert<T: Clone>(
     if range.is_empty() || count == 0 {
         return out;
     }
-    let idx = rng.random_range(range);
-    let element = out[idx].clone();
-    for i in 0..count {
-        out.insert(idx + i, element.clone());
+    ListEdit::Repeat {
+        index: rng.random_range(range),
+        count,
     }
+    .apply(&mut out);
     out
 }
 
