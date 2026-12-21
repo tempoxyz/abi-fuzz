@@ -19,7 +19,11 @@ use crate::{
     Generator, Mutator,
     mutators::{
         havoc as fz,
-        seq::{DEFAULT_LIST_MUTATION_WEIGHTS, ListMutation, ListMutator, weighted_pick},
+        seq::{
+            ListEdit,
+            ListMutation::{Delete, Item, Repeat, Swap},
+            ListMutator, weighted_pick,
+        },
     },
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue, Word};
@@ -75,59 +79,32 @@ impl<G: Generator> Mutator for RecursiveMutator<G> {
                     && !values.is_empty()
                 {
                     let list = ListMutator::default();
-                    let mutation = weighted_pick(DEFAULT_LIST_MUTATION_WEIGHTS, rng).copied();
-                    values = match mutation {
-                        Some(action @ (ListMutation::Prefix | ListMutation::Suffix)) => list
-                            .mutate_with(
-                                action,
-                                &values,
-                                None,
-                                rng,
-                                |rng| {
-                                    Ok::<DynSolValue, std::convert::Infallible>(
-                                        self.generator.generate(elem_ty, rng),
-                                    )
-                                },
-                                |_value, _rng| Ok(()),
-                            )
-                            .expect("array value generation is infallible")
-                            .unwrap_or(values),
-                        Some(ListMutation::Item) => list
-                            .mutate_with(
-                                ListMutation::Item,
-                                &values,
-                                None,
-                                rng,
-                                |_rng| {
-                                    Ok::<DynSolValue, std::convert::Infallible>(DynSolValue::Bool(
-                                        false,
-                                    ))
-                                },
-                                |value, rng| {
-                                    let old = std::mem::replace(value, DynSolValue::Bool(false));
-                                    *value = self.mutate(elem_ty, old, rng);
-                                    Ok(())
-                                },
-                            )
-                            .expect("array value mutation is infallible")
-                            .unwrap_or(values),
-                        Some(mutation) => list
-                            .mutate_with(
-                                mutation,
-                                &values,
-                                None,
-                                rng,
-                                |_rng| {
-                                    Ok::<DynSolValue, std::convert::Infallible>(DynSolValue::Bool(
-                                        false,
-                                    ))
-                                },
-                                |_value, _rng| Ok(()),
-                            )
-                            .expect("array structural mutation is infallible")
-                            .unwrap_or(values),
-                        None => values,
+                    let len = values.len();
+                    let mut apply = |edit: Option<ListEdit>| {
+                        if let Some(edit) = edit {
+                            edit.apply(&mut values);
+                        }
                     };
+                    match weighted_pick(list.weights, rng).copied() {
+                        Some(Item) => self.mutate_random_elem(&mut values, elem_ty, rng),
+                        Some(Swap) => apply(ListEdit::swap(len, rng)),
+                        Some(Delete) => apply(ListEdit::delete(len, rng)),
+                        Some(Repeat) => apply(ListEdit::repeat(len, list.repeat_count, rng)),
+                        Some(mutation) => {
+                            values = list
+                                .mutate_with::<_, std::convert::Infallible>(
+                                    mutation,
+                                    &values,
+                                    None,
+                                    rng,
+                                    |rng| Ok(self.generator.generate(elem_ty, rng)),
+                                    |_, _| Ok(()),
+                                )
+                                .expect("array generation is infallible")
+                                .unwrap_or(values);
+                        }
+                        None => {}
+                    }
                     values.truncate(self.max_array_len);
                     Some(DynSolValue::Array(values))
                 } else {

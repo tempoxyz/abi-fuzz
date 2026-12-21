@@ -18,7 +18,8 @@
 //!   / [`generators::UintDistribution`] strategies.
 //! - [`mutators`] — `RecursiveMutator`, `SpliceMutator`, `ScheduledMutator`,
 //!   plus [`mutators::havoc`] byte-level perturbations and [`mutators::seq`]
-//!   sequence-level operations.
+//!   sequence-level operations. Pair [`mutators::seq::ListEdit`] with
+//!   [`mutators::IdRemap`] to repair references during replay.
 //! - [`shrink`] — placeholder for type-driven [`DynSolValue`] shrinking
 //!   primitives (currently empty).
 //!
@@ -48,15 +49,40 @@ pub mod shrink;
 pub use catalog::{Call, Catalog};
 pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
 
-/// Compiles the README's Rust snippets as doctests so they stay in sync with the API.
+/// Compile integration snippets against the public API.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
-struct ReadmeDoctests;
+#[doc = include_str!("../docs/PULL_API.md")]
+struct IntegrationDoctests;
 
 /// Produces fresh [`DynSolValue`]s from a [`DynSolType`].
 ///
 /// Implementors decide *how* to sample (uniform, biased, dictionary-driven). The
 /// trait makes no assumption other than the produced value is type-compatible.
+///
+/// A custom generator can specialize a top-level type and delegate the rest.
+/// Here, addresses nested inside tuples or arrays use the inner generator.
+///
+/// ```rust
+/// use abi_fuzz::{Generator, generators::RandomGenerator};
+/// use alloy_dyn_abi::{DynSolType, DynSolValue};
+/// use alloy_primitives::Address;
+/// use rand::{RngCore, seq::IndexedRandom};
+///
+/// struct MyGen {
+///     known: Vec<Address>,
+///     inner: RandomGenerator,
+/// }
+///
+/// impl Generator for MyGen {
+///     fn generate(&mut self, ty: &DynSolType, rng: &mut dyn RngCore) -> DynSolValue {
+///         if matches!(ty, DynSolType::Address) && let Some(&address) = self.known.choose(rng) {
+///             return DynSolValue::Address(address);
+///         }
+///         self.inner.generate(ty, rng)
+///     }
+/// }
+/// ```
 pub trait Generator {
     /// Generate one value of the given type.
     fn generate(&mut self, ty: &DynSolType, rng: &mut dyn RngCore) -> DynSolValue;

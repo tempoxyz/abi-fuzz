@@ -22,7 +22,7 @@ mod recursive;
 pub mod seq;
 mod splice;
 
-pub use abi::AbiMutator;
+pub use abi::{AbiMutator, IdRemap};
 pub use field::FieldMutator;
 pub use recursive::{
     DEFAULT_MAX_ARRAY_LEN, RecursiveMutator, mutate_address, mutate_fixed_bytes, mutate_int,
