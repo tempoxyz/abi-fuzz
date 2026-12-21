@@ -4,6 +4,9 @@ Generate Solidity calldata, mutate typed arguments and repair references across
 call sequence edits. Your harness chooses the targets, executes calls and keeps
 the corpus.
 
+For background, see how other fuzzers
+[generate, mutate and shrink inputs](docs/PRIMITIVES.md).
+
 ## Setup
 
 Use Rust 1.88 or newer. Add Alloy to parse and encode the ABI in the snippets below.
@@ -62,8 +65,9 @@ For custom policies, see the [`Generator` example](src/lib.rs) and
 
 ## Edit a call sequence
 
-Use `mutators::seq::ListMutator` for weighted list mutations. You can
-[choose a donor on demand](docs/PULL_API.md) for splicing and interleaving.
+Use `mutators::seq::ListMutator` for weighted list mutations. Implement
+[`SeqContext`](docs/SEQUENCES.md) to generate batches from earlier calls,
+edit a vector in place and borrow donors on demand.
 Pair `mutators::seq::ListEdit` with `mutators::IdRemap` when later
 calls refer to IDs allocated earlier. A dictionary alone cannot tell an ID
 from an amount.

@@ -19,16 +19,13 @@ use crate::{
     Generator, Mutator,
     mutators::{
         havoc as fz,
-        seq::{
-            ListEdit,
-            ListMutation::{Delete, Item, Repeat, Swap},
-            ListMutator, weighted_pick,
-        },
+        seq::{ListMutator, SeqContext, SeqMutator},
     },
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue, Word};
 use alloy_primitives::{Address, I256, Sign, U256};
 use rand::{Rng, RngCore};
+use std::convert::Infallible;
 
 /// Default cap on `Array` growth — matches foundry's historical `MAX_ARRAY_LEN`.
 pub const DEFAULT_MAX_ARRAY_LEN: usize = 256;
@@ -41,7 +38,7 @@ pub struct RecursiveMutator<G: Generator> {
     /// mutator (`String`/`Bytes`/`Function`) or the per-type dispatch elects
     /// to splice in a brand-new value.
     pub generator: G,
-    /// Upper bound for `Array` growth via the "extend" mutator.
+    /// Maximum length after mutating a nonempty dynamic array.
     pub max_array_len: usize,
 }
 
@@ -53,138 +50,92 @@ impl<G: Generator> RecursiveMutator<G> {
             max_array_len: DEFAULT_MAX_ARRAY_LEN,
         }
     }
+
+    fn mutate_elem(&mut self, item: &mut DynSolValue, ty: &DynSolType, rng: &mut dyn RngCore) {
+        let old = std::mem::replace(item, DynSolValue::Bool(false));
+        *item = self.mutate(ty, old, rng);
+    }
 }
 
 impl<G: Generator> Mutator for RecursiveMutator<G> {
     fn mutate(
         &mut self,
         ty: &DynSolType,
-        value: DynSolValue,
+        mut value: DynSolValue,
         rng: &mut dyn RngCore,
     ) -> DynSolValue {
-        let mutated = match value {
-            DynSolValue::Bool(b) => Some(DynSolValue::Bool(!b)),
-            DynSolValue::Uint(val, size) => {
-                mutate_uint(val, size, rng).map(|v| DynSolValue::Uint(v, size))
+        match (ty, &mut value) {
+            (_, DynSolValue::Bool(b)) => Some(DynSolValue::Bool(!*b)),
+            (_, DynSolValue::Uint(val, size)) => {
+                mutate_uint(*val, *size, rng).map(|v| DynSolValue::Uint(v, *size))
             }
-            DynSolValue::Int(val, size) => {
-                mutate_int(val, size, rng).map(|v| DynSolValue::Int(v, size))
+            (_, DynSolValue::Int(val, size)) => {
+                mutate_int(*val, *size, rng).map(|v| DynSolValue::Int(v, *size))
             }
-            DynSolValue::Address(val) => mutate_address(val, rng).map(DynSolValue::Address),
-            DynSolValue::FixedBytes(word, size) => {
-                mutate_fixed_bytes(word, size, rng).map(|w| DynSolValue::FixedBytes(w, size))
+            (_, DynSolValue::Address(val)) => mutate_address(*val, rng).map(DynSolValue::Address),
+            (_, DynSolValue::FixedBytes(word, size)) => {
+                mutate_fixed_bytes(*word, *size, rng).map(|w| DynSolValue::FixedBytes(w, *size))
             }
-            DynSolValue::Array(mut values) => {
-                if let DynSolType::Array(elem_ty) = ty
-                    && !values.is_empty()
-                {
-                    let list = ListMutator::default();
-                    let len = values.len();
-                    let mut apply = |edit: Option<ListEdit>| {
-                        if let Some(edit) = edit {
-                            edit.apply(&mut values);
-                        }
-                    };
-                    match weighted_pick(list.weights, rng).copied() {
-                        Some(Item) => self.mutate_random_elem(&mut values, elem_ty, rng),
-                        Some(Swap) => apply(ListEdit::swap(len, rng)),
-                        Some(Delete) => apply(ListEdit::delete(len, rng)),
-                        Some(Repeat) => apply(ListEdit::repeat(len, list.repeat_count, rng)),
-                        Some(mutation) => {
-                            values = list
-                                .mutate_with::<_, std::convert::Infallible>(
-                                    mutation,
-                                    &values,
-                                    None,
-                                    rng,
-                                    |rng| Ok(self.generator.generate(elem_ty, rng)),
-                                    |_, _| Ok(()),
-                                )
-                                .expect("array generation is infallible")
-                                .unwrap_or(values);
-                        }
-                        None => {}
-                    }
-                    values.truncate(self.max_array_len);
-                    Some(DynSolValue::Array(values))
-                } else {
-                    None
-                }
-            }
-            DynSolValue::FixedArray(mut values) => {
-                if let DynSolType::FixedArray(elem_ty, _) = ty
-                    && !values.is_empty()
-                {
-                    self.mutate_random_elem(&mut values, elem_ty, rng);
-                    Some(DynSolValue::FixedArray(values))
-                } else {
-                    None
-                }
-            }
-            DynSolValue::Tuple(mut values) => {
-                if let DynSolType::Tuple(types) = ty
-                    && !values.is_empty()
-                {
-                    self.mutate_random_tuple_elem(&mut values, types, rng);
-                    Some(DynSolValue::Tuple(values))
-                } else {
-                    None
-                }
-            }
-            DynSolValue::CustomStruct {
-                name,
-                prop_names,
-                tuple: mut values,
-            } => {
-                let types = match ty {
-                    DynSolType::CustomStruct { tuple, .. } | DynSolType::Tuple(tuple) => {
-                        Some(tuple.as_slice())
-                    }
-                    _ => None,
+            (DynSolType::Array(elem_ty), DynSolValue::Array(values)) if !values.is_empty() => {
+                let mut ctx = ArrayContext {
+                    mutator: self,
+                    elem_ty,
+                    rng,
                 };
-                if let Some(types) = types
-                    && !values.is_empty()
-                {
-                    self.mutate_random_tuple_elem(&mut values, types, rng);
-                    Some(DynSolValue::CustomStruct {
-                        name,
-                        prop_names,
-                        tuple: values,
-                    })
-                } else {
-                    None
-                }
+                ListMutator::default()
+                    .mutate_sequence(values, &mut ctx)
+                    .expect("array mutation is infallible");
+                values.truncate(self.max_array_len);
+                Some(value)
             }
-            // Bytes/String/Function: just resample.
+            (DynSolType::FixedArray(elem_ty, _), DynSolValue::FixedArray(values))
+                if !values.is_empty() =>
+            {
+                let i = rng.random_range(0..values.len());
+                self.mutate_elem(&mut values[i], elem_ty, rng);
+                Some(value)
+            }
+            (DynSolType::Tuple(types), DynSolValue::Tuple(values))
+            | (
+                DynSolType::CustomStruct { tuple: types, .. } | DynSolType::Tuple(types),
+                DynSolValue::CustomStruct { tuple: values, .. },
+            ) if !values.is_empty() => {
+                let i = rng.random_range(0..values.len());
+                self.mutate_elem(&mut values[i], &types[i], rng);
+                Some(value)
+            }
             _ => None,
-        };
-
-        mutated.unwrap_or_else(|| self.generator.generate(ty, rng))
+        }
+        .unwrap_or_else(|| self.generator.generate(ty, rng))
     }
 }
 
-impl<G: Generator> RecursiveMutator<G> {
-    fn mutate_random_elem(
-        &mut self,
-        elems: &mut [DynSolValue],
-        elem_ty: &DynSolType,
-        rng: &mut dyn RngCore,
-    ) {
-        let i = rng.random_range(0..elems.len());
-        // Take the slot out so we can call &mut self recursively without aliasing.
-        let old = std::mem::replace(&mut elems[i], DynSolValue::Bool(false));
-        elems[i] = self.mutate(elem_ty, old, rng);
+struct ArrayContext<'a, G: Generator> {
+    mutator: &'a mut RecursiveMutator<G>,
+    elem_ty: &'a DynSolType,
+    rng: &'a mut dyn RngCore,
+}
+
+impl<G: Generator> SeqContext for ArrayContext<'_, G> {
+    type Item = DynSolValue;
+    type Error = Infallible;
+    type Batch = [DynSolValue; 1];
+
+    fn rng(&mut self) -> impl RngCore + '_ {
+        &mut *self.rng
     }
 
-    fn mutate_random_tuple_elem(
+    fn fresh(&mut self, _: &[DynSolValue]) -> Result<Self::Batch, Infallible> {
+        Ok([self.mutator.generator.generate(self.elem_ty, self.rng)])
+    }
+
+    fn mutate_item(
         &mut self,
-        elems: &mut [DynSolValue],
-        types: &[DynSolType],
-        rng: &mut dyn RngCore,
-    ) {
-        let i = rng.random_range(0..elems.len());
-        let old = std::mem::replace(&mut elems[i], DynSolValue::Bool(false));
-        elems[i] = self.mutate(&types[i], old, rng);
+        _: &[DynSolValue],
+        item: &mut DynSolValue,
+    ) -> Result<bool, Infallible> {
+        self.mutator.mutate_elem(item, self.elem_ty, self.rng);
+        Ok(true)
     }
 }
 
