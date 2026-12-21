@@ -52,7 +52,7 @@ pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
 /// Compile integration snippets against the public API.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
-#[doc = include_str!("../docs/PULL_API.md")]
+#[doc = include_str!("../docs/SEQUENCES.md")]
 struct IntegrationDoctests;
 
 /// Produces fresh [`DynSolValue`]s from a [`DynSolType`].
