@@ -12,7 +12,10 @@ use rand::{
     Rng, RngCore,
     distr::{Distribution, weighted::WeightedIndex},
 };
-use std::ops::{Range, RangeInclusive};
+use std::{
+    num::NonZeroUsize,
+    ops::{Range, RangeInclusive},
+};
 
 /// List-level mutation choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,36 +48,33 @@ pub enum ListEdit {
         /// Position to copy.
         index: usize,
         /// Number of extra copies.
-        count: usize,
+        count: NonZeroUsize,
     },
     /// Exchange two items.
     Swap(usize, usize),
 }
 
 impl ListEdit {
-    /// Sample an edit without changing the list. Returns `None` for other
-    /// mutations, short lists, or an empty repeat count range.
-    pub fn sample(
-        mutation: ListMutation,
-        len: usize,
-        repeat_count: Range<usize>,
-        rng: &mut dyn RngCore,
-    ) -> Option<Self> {
-        match mutation {
-            ListMutation::Delete if len > 1 => Some(Self::Delete(rng.random_range(0..len))),
-            ListMutation::Swap => random_distinct_pair(0..len, rng).map(|(i, j)| Self::Swap(i, j)),
-            ListMutation::Repeat if len > 0 && !repeat_count.is_empty() => {
-                let count = rng.random_range(repeat_count);
-                // Zero copies historically consumed no position draw.
-                let index = if count == 0 {
-                    0
-                } else {
-                    rng.random_range(0..len)
-                };
-                Some(Self::Repeat { index, count })
-            }
-            _ => None,
+    /// Sample a deletion, or return `None` for fewer than two items.
+    pub fn delete(len: usize, rng: &mut dyn RngCore) -> Option<Self> {
+        (len > 1).then(|| Self::Delete(rng.random_range(0..len)))
+    }
+
+    /// Sample two distinct positions, or return `None` for fewer than two items.
+    pub fn swap(len: usize, rng: &mut dyn RngCore) -> Option<Self> {
+        random_distinct_pair(0..len, rng).map(|(i, j)| Self::Swap(i, j))
+    }
+
+    /// Sample extra copies. Returns `None` for an empty list, empty range or zero copies.
+    pub fn repeat(len: usize, count: Range<usize>, rng: &mut dyn RngCore) -> Option<Self> {
+        if len == 0 || count.is_empty() {
+            return None;
         }
+        let count = NonZeroUsize::new(rng.random_range(count))?;
+        Some(Self::Repeat {
+            index: rng.random_range(0..len),
+            count,
+        })
     }
 
     /// First position that may change, for replaying only the affected suffix.
@@ -89,7 +89,7 @@ impl ListEdit {
     pub fn origin(self, index: usize) -> usize {
         match self {
             Self::Delete(i) if index >= i => index + 1,
-            Self::Repeat { index: i, count } if index > i => index - count.min(index - i),
+            Self::Repeat { index: i, count } if index > i => index - count.get().min(index - i),
             Self::Swap(i, j) if index == i => j,
             Self::Swap(i, j) if index == j => i,
             _ => index,
@@ -103,12 +103,14 @@ impl ListEdit {
                 items.remove(i);
             }
             Self::Swap(i, j) => items.swap(i, j),
-            Self::Repeat { count: 0, .. } => {}
-            Self::Repeat { index, count: 1 } => items.insert(index, items[index].clone()),
+            Self::Repeat {
+                index,
+                count: NonZeroUsize::MIN,
+            } => items.insert(index, items[index].clone()),
             Self::Repeat { index, count } => {
                 items.splice(
                     index..index,
-                    std::iter::repeat_n(items[index].clone(), count),
+                    std::iter::repeat_n(items[index].clone(), count.get()),
                 );
             }
         }
@@ -230,15 +232,15 @@ impl<'a> ListMutator<'a> {
                 mutate_item(&mut out[idx], rng)?;
                 out
             }
-            ListMutation::Swap | ListMutation::Delete | ListMutation::Repeat => {
-                let Some(edit) =
-                    ListEdit::sample(mutation, list.len(), self.repeat_count.clone(), rng)
-                else {
+            ListMutation::Swap | ListMutation::Delete if list.len() < 2 => return Ok(None),
+            ListMutation::Swap => swap_distinct(list, 0..list.len(), rng),
+            ListMutation::Delete => delete_at(list, 0..list.len(), rng),
+            ListMutation::Repeat => {
+                if self.repeat_count.is_empty() {
                     return Ok(None);
-                };
-                let mut out = list.to_vec();
-                edit.apply(&mut out);
-                out
+                }
+                let count = rng.random_range(self.repeat_count.clone());
+                repeat_insert(list, 0..list.len(), count, rng)
             }
         };
 
@@ -355,9 +357,9 @@ pub fn repeat_insert<T: Clone>(
     rng: &mut dyn RngCore,
 ) -> Vec<T> {
     let mut out = seq.to_vec();
-    if range.is_empty() || count == 0 {
+    let Some(count) = NonZeroUsize::new(count).filter(|_| !range.is_empty()) else {
         return out;
-    }
+    };
     ListEdit::Repeat {
         index: rng.random_range(range),
         count,

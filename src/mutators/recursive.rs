@@ -79,15 +79,17 @@ impl<G: Generator> Mutator for RecursiveMutator<G> {
                     && !values.is_empty()
                 {
                     let list = ListMutator::default();
+                    let len = values.len();
+                    let mut apply = |edit: Option<ListEdit>| {
+                        if let Some(edit) = edit {
+                            edit.apply(&mut values);
+                        }
+                    };
                     match weighted_pick(list.weights, rng).copied() {
                         Some(Item) => self.mutate_random_elem(&mut values, elem_ty, rng),
-                        Some(mutation @ (Swap | Repeat | Delete)) => {
-                            if let Some(edit) =
-                                ListEdit::sample(mutation, values.len(), list.repeat_count, rng)
-                            {
-                                edit.apply(&mut values);
-                            }
-                        }
+                        Some(Swap) => apply(ListEdit::swap(len, rng)),
+                        Some(Delete) => apply(ListEdit::delete(len, rng)),
+                        Some(Repeat) => apply(ListEdit::repeat(len, list.repeat_count, rng)),
                         Some(mutation) => {
                             values = list
                                 .mutate_with::<_, std::convert::Infallible>(
