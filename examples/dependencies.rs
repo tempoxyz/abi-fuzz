@@ -4,6 +4,7 @@
 use abi_fuzz::{
     Runner,
     mutators::{IdRemap, seq::ListEdit},
+    shrink::deletions,
 };
 use alloy_dyn_abi::{DynSolValue, FunctionExt, JsonAbiExt, Result};
 use alloy_json_abi::{Function, Param};
@@ -38,38 +39,37 @@ fn main() -> Result<()> {
     let mut rng = Runner::seeded([2; 32]);
     let edit = ListEdit::delete(calls.len(), &mut rng).expect("three calls");
     assert_eq!(edit, ListEdit::Delete(0));
-    edit.apply(&mut calls);
-
-    // Restore the initial state before replay. Rewrite inputs before execution
-    // and record outputs afterwards, including failures of repeated producers.
+    let mut edited = calls.clone();
+    edit.apply(&mut edited);
     let mut replay = Contract::default();
-    let mut ids = IdRemap::default();
-    for (i, (func, input)) in calls.iter_mut().enumerate() {
-        let site = edit.origin(i);
-        if let Some(repaired) = ids.rewrite(site, func, input, func.inputs.iter().map(binding)) {
-            *input = repaired;
-        }
-        let result = replay.execute(func, input)?;
-        let Some(old) = &saved[site] else { continue };
-        let old = func.abi_decode_output(old)?;
-        let new = result
-            .as_deref()
-            .map(|data| func.abi_decode_output(data))
-            .transpose()?;
-        for (j, (param, value)) in func.outputs.iter().zip(old).enumerate() {
-            if let (Some(key), DynSolValue::Uint(id, _)) = (binding(param), value) {
-                let replacement = new.as_ref().and_then(|values| values[j].as_uint());
-                ids.record(site, key, id, replacement.map(|(value, _)| value));
+    replay.run(&mut edited, (0..).map(|i| edit.origin(i)), &saved)?;
+    assert_eq!(replay.closed, Some((U256::from(1), U256::from(2))));
+
+    // The counterexample closes an existing ID with amount 2. Try each cut
+    // from a fresh state, retaining repaired calldata only on reproduction.
+    'shrink: loop {
+        for cut in deletions(calls.len()) {
+            let sites = (0..cut.start).chain(cut.end..calls.len());
+            let mut candidate = sites.clone().map(|i| calls[i].clone()).collect::<Vec<_>>();
+            let mut replay = Contract::default();
+            let outputs = replay.run(&mut candidate, sites, &saved)?;
+            if replay
+                .closed
+                .is_some_and(|(_, amount)| amount == U256::from(2))
+            {
+                calls = candidate;
+                saved = outputs;
+                continue 'shrink;
             }
         }
+        break;
     }
-
+    assert_eq!(calls, edited);
     // The amount happens to equal the old ID and must stay unchanged.
     assert_eq!(
         calls[1].1.as_ref(),
         close.abi_encode_input(&[1u64.into(), 2u64.into()])?
     );
-    assert_eq!(replay.closed, Some((U256::from(1), U256::from(2))));
     Ok(())
 }
 
@@ -82,6 +82,38 @@ struct Contract {
 }
 
 impl Contract {
+    fn run(
+        &mut self,
+        candidate: &mut [(&Function, Bytes)],
+        sites: impl Iterator<Item = usize>,
+        saved: &[Option<Vec<u8>>],
+    ) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut ids = IdRemap::default();
+        let mut outputs = Vec::with_capacity(candidate.len());
+        for (site, (func, input)) in sites.zip(candidate) {
+            if let Some(repaired) = ids.rewrite(site, func, input, func.inputs.iter().map(binding))
+            {
+                *input = repaired;
+            }
+            let result = self.execute(func, input)?;
+            if let Some(old) = &saved[site] {
+                let old = func.abi_decode_output(old)?;
+                let new = result
+                    .as_deref()
+                    .map(|data| func.abi_decode_output(data))
+                    .transpose()?;
+                for (j, (param, value)) in func.outputs.iter().zip(old).enumerate() {
+                    if let (Some(key), DynSolValue::Uint(id, _)) = (binding(param), value) {
+                        let replacement = new.as_ref().and_then(|values| values[j].as_uint());
+                        ids.record(site, key, id, replacement.map(|(value, _)| value));
+                    }
+                }
+            }
+            outputs.push(result);
+        }
+        Ok(outputs)
+    }
+
     fn execute(&mut self, func: &Function, calldata: &[u8]) -> Result<Option<Vec<u8>>> {
         let Some(data) = calldata.strip_prefix(func.selector().as_slice()) else {
             return Ok(None);
