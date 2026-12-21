@@ -1,5 +1,5 @@
-use super::{ListMutator, SeqEdit, interleave, splice, weighted_pick};
-use rand::RngCore;
+use super::{ListMutator, SeqEdit, splice, weighted_pick};
+use rand::{Rng, RngCore};
 
 /// Lends a second sequence to a mutation strategy.
 pub trait DonorPool<T> {
@@ -70,30 +70,26 @@ impl<C: SeqContext> SeqMutator<C> for Local {
     type Output = bool;
 
     fn mutate_sequence(&mut self, input: &mut Vec<C::Item>, ctx: &mut C) -> Result<bool, C::Error> {
-        let range = match *self {
-            Self::Append => input.len()..input.len(),
-            Self::Replace(i) if i < input.len() => i..i + 1,
+        let index = match *self {
+            Self::Append => input.len(),
+            Self::Replace(i) if i < input.len() => i,
             Self::Item(i) if i < input.len() => {
                 let (prefix, rest) = input.split_at_mut(i);
                 return ctx.mutate_item(prefix, &mut rest[0]);
             }
             _ => return Ok(false),
         };
-        let Some(batch) = fresh(ctx, &input[..range.start])? else {
+        let batch = ctx.fresh(&input[..index])?.into_iter();
+        if !(1..=ctx.max_batch_len()).contains(&batch.len()) {
             return Ok(false);
-        };
-        input.splice(range, batch);
+        }
+        if index == input.len() {
+            input.extend(batch);
+        } else {
+            input.splice(index..=index, batch);
+        }
         Ok(true)
     }
-}
-
-fn fresh<C: SeqContext>(
-    ctx: &mut C,
-    prefix: &[C::Item],
-) -> Result<Option<<C::Batch as IntoIterator>::IntoIter>, C::Error> {
-    let batch = ctx.fresh(prefix)?.into_iter();
-    let valid = (1..=ctx.max_batch_len()).contains(&batch.len());
-    Ok(valid.then_some(batch))
 }
 
 /// Weighted list mutation with lazy donor selection.
@@ -104,10 +100,8 @@ pub struct Corpus<'a, P> {
     pub donors: &'a mut P,
 }
 
-impl<C, P> SeqMutator<C> for Corpus<'_, P>
+impl<C: SeqContext<Item: Clone>, P> SeqMutator<C> for Corpus<'_, P>
 where
-    C: SeqContext,
-    C::Item: Clone,
     P: DonorPool<C::Item, Error = C::Error>,
 {
     type Output = Option<SeqEdit>;
@@ -149,30 +143,45 @@ impl ListMutator<'_> {
         match edit {
             SeqEdit::Splice | SeqEdit::Interleave => {
                 let mut rng = ctx.rng();
-                let donor = pick(&mut rng)?.filter(|d| !d.is_empty()).unwrap_or(input);
-                *input = if edit == SeqEdit::Splice {
-                    splice(input, donor, &mut rng)
+                let donor = pick(&mut rng)?.filter(|d| !d.is_empty());
+                if edit == SeqEdit::Splice {
+                    *input = splice(input, donor.unwrap_or(input), &mut rng);
+                } else if let Some(donor) = donor {
+                    input.truncate(donor.len());
+                    for (item, other) in input.iter_mut().zip(donor) {
+                        if !rng.random::<bool>() {
+                            item.clone_from(other);
+                        }
+                    }
                 } else {
-                    interleave(input, donor, &mut rng)
-                };
+                    // Self-interleaving only advances the random stream.
+                    for _ in 0..input.len() {
+                        rng.random::<bool>();
+                    }
+                }
             }
             SeqEdit::Item(i) => {
                 if !Local::Item(i).mutate_sequence(input, ctx)? {
                     return Ok(None);
                 }
             }
-            SeqEdit::Replace(ref range) if !range.is_empty() => {
-                // Stage batches so a later failure cannot commit a partial replacement.
-                let mut out = Vec::with_capacity(input.len());
-                out.extend_from_slice(&input[..range.start]);
-                for _ in range.clone() {
-                    let Some(batch) = fresh(ctx, &out)? else {
-                        return Ok(None);
-                    };
-                    out.extend(batch);
+            SeqEdit::Replace(ref range) if range.len() == 1 => {
+                if !Local::Replace(range.start).mutate_sequence(input, ctx)? {
+                    return Ok(None);
                 }
-                out.extend(input.drain(range.end..));
-                *input = out;
+            }
+            SeqEdit::Replace(ref range) if !range.is_empty() => {
+                // Keep the original tail for rollback while the prefix grows in place.
+                let tail = input.split_off(range.start);
+                for _ in 0..range.len() {
+                    let result = Local::Append.mutate_sequence(input, ctx);
+                    if !matches!(result, Ok(true)) {
+                        input.truncate(range.start);
+                        input.extend(tail);
+                        return result.map(|_| None);
+                    }
+                }
+                input.extend(tail.into_iter().skip(range.len()));
             }
             SeqEdit::Structural(edit) => edit.apply(input),
             SeqEdit::Replace(_) | SeqEdit::ZeroRepeat => {}

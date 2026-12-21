@@ -1,9 +1,9 @@
 # Mutating a sequence with one worker
 
-Use `ListMutator::mutate` for independent callbacks over a borrowed slice.
-If you already picked an operation, `mutate_with` avoids a second draw.
-Use `SeqMutator::mutate_sequence` when you own the vector and need the same
-worker for generation, item mutation and random draws.
+On a borrowed slice, `ListMutator::mutate` picks the operation. Use
+`mutate_with` if you already chose one. On an owned vector,
+`SeqMutator::mutate_sequence` lets one worker generate calls, mutate items
+and supply random draws.
 
 | Strategy | When to use it | Result |
 |---|---|---|
@@ -13,10 +13,9 @@ worker for generation, item mutation and random draws.
 
 ## Generate from the edited prefix
 
-A `SeqContext` borrows the worker for one operation at a time. Each call to
-`fresh` sees every earlier batch in the edit. Here a transfer needs a preceding
-mint. The generator can return both together or reuse an earlier mint.
-The example uses `rand` 0.9.
+`SeqContext::fresh` sees every earlier batch in the edit. Here the worker
+reuses a preceding mint or generates one with the transfer. The example uses
+`rand` 0.9.
 
 ```rust
 use abi_fuzz::{Runner, mutators::seq::{
@@ -83,19 +82,16 @@ assert_eq!(calls.len(), 1);
 
 ## Edit guarantees
 
-- Prefix and suffix edits call `fresh` once per original slot. Use `[T; 1]` for
-  single items. An empty batch or one above `max_batch_len()` skips the whole
-  edit. The default has no cap. Bound generation in the worker before allocating.
-- Generation and lookup errors leave the input intact. RNG draws and worker
-  state persist. Item mutation is in place, so leave the item unchanged on
-  `false` or error. Rebuild or discard any speculative state after a failed edit.
-- `false` and `None` mean skipped. A sampled zero-length replacement or zero
-  repeats still returns `Some`. Use `SeqEdit::Structural(edit)` to
-  [repair IDs during replay](../examples/dependencies.rs).
-- A missing or empty donor falls back to the input. If your harness draws
-  corpus indices up front, keep those draws and defer only the lookup.
-  Implement `SeqMutator` for custom scheduling or crossover semantics.
+- Prefix and suffix edits request one batch per original slot. Use `[T; 1]`
+  for single items. Empty batches and batches above `max_batch_len()` skip the
+  whole edit. The default is unlimited. Bound allocations in `fresh`.
+- Skips return `false` or `None`. Zero-length replacements and zero repeats
+  return `Some`. Use `SeqEdit::Structural(edit)` for [ID repair](../examples/dependencies.rs).
+- Generation and lookup failures preserve input values. RNG draws and worker
+  state persist. `mutate_item` must leave the item unchanged on `false` or error.
+- Missing or empty donors fall back to the input. Preserve any preselected
+  corpus indices and defer only the lookup to keep seeded runs reproducible.
 
-The harness owns execution feedback and block context. For long replacements,
-build resource state once and update it per batch. Rescanning every prefix
-makes generation quadratic.
+Keep execution feedback and block context in the harness. Update resource
+state per batch to avoid rescanning prefixes. Implement `SeqMutator` for
+custom scheduling or crossover semantics.

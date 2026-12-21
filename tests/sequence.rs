@@ -1,13 +1,19 @@
 use abi_fuzz::{
     Runner,
     mutators::seq::{
-        Corpus, DonorPool, ListMutation, ListMutator, Local, SeqContext, SeqEdit, SeqMutator,
-        weighted_pick,
+        Corpus, DonorPool,
+        ListMutation::{Delete, Interleave, Item, Prefix, Repeat, Splice, Suffix, Swap},
+        ListMutator, Local, SeqContext, SeqEdit, SeqMutator, weighted_pick,
     },
 };
 use rand::{
     RngCore,
     distr::{Distribution, weighted::WeightedIndex},
+};
+
+const FAILING_POOL: Pool = Pool {
+    calls: 0,
+    donor: Err("lookup"),
 };
 
 struct Worker {
@@ -68,14 +74,14 @@ fn local_edits_use_the_selected_prefix() {
     assert_eq!(input, [1, 3, 7]);
 
     let mut single = vec![1];
-    let mut list = ListMutator::new(&[(ListMutation::Item, 1)]);
+    let mut list = ListMutator::new(&[(Item, 1)]);
     assert_eq!(list.mutate_sequence(&mut single, &mut worker), Ok(None));
     assert_eq!(single, [1]);
 }
 
 #[test]
 fn replacements_see_complete_batches_and_commit_together() {
-    for op in [ListMutation::Prefix, ListMutation::Suffix] {
+    for op in [Prefix, Suffix] {
         let weights = [(op, 1)];
         let mut list = ListMutator::new(&weights);
         let mut checked_failure = false;
@@ -96,15 +102,24 @@ fn replacements_see_complete_batches_and_commit_together() {
             }
             expected.extend_from_slice(&original[range.end..]);
             assert_eq!(input, expected);
-            if range.len() >= 2 {
+            if range.is_empty() {
+                continue;
+            }
+
+            let mut check_rollback = |batches: Vec<_>, expected| {
                 let mut input = original.clone();
-                let mut failed = Worker::new(seed, vec![Ok(vec![5]), Err("failed")]);
-                assert_eq!(list.mutate_sequence(&mut input, &mut failed), Err("failed"));
+                let calls = batches.len();
+                let mut worker = Worker::new(seed, batches);
+                assert_eq!(list.mutate_sequence(&mut input, &mut worker), expected);
                 assert_eq!(input, original);
-                assert_eq!(failed.prefixes.len(), 2);
-                let mut oversized = Worker::new(seed, vec![Ok(vec![5]), Ok(vec![6, 7, 8])]);
-                assert_eq!(list.mutate_sequence(&mut input, &mut oversized), Ok(None));
-                assert_eq!(input, original);
+                assert_eq!(worker.prefixes.len(), calls);
+            };
+            check_rollback(vec![Err("failed")], Err("failed"));
+            check_rollback(vec![Ok(vec![])], Ok(None));
+            if range.len() > 1 {
+                check_rollback(vec![Ok(vec![5]), Err("failed")], Err("failed"));
+                check_rollback(vec![Ok(vec![5, 6]), Err("failed")], Err("failed"));
+                check_rollback(vec![Ok(vec![5]), Ok(vec![6, 7, 8])], Ok(None));
                 checked_failure = true;
             }
         }
@@ -128,16 +143,9 @@ impl DonorPool<usize> for Pool {
 
 #[test]
 fn structural_edits_retain_origins_without_a_lookup() {
-    let mut pool = Pool {
-        calls: 0,
-        donor: Err("lookup"),
-    };
+    let mut pool = FAILING_POOL;
     let mut worker = Worker::new(0, vec![]);
-    for op in [
-        ListMutation::Delete,
-        ListMutation::Swap,
-        ListMutation::Repeat,
-    ] {
+    for op in [Delete, Swap, Repeat] {
         let mut input = vec![0, 1, 2, 3];
         let weights = [(op, 1)];
         let mut strategy = Corpus {
@@ -159,14 +167,12 @@ fn structural_edits_retain_origins_without_a_lookup() {
 #[test]
 fn crossovers_propagate_lookup_errors_and_fall_back_on_misses() {
     let mut worker = Worker::new(0, vec![]);
-    for op in [ListMutation::Splice, ListMutation::Interleave] {
+    for op in [Splice, Interleave] {
         let weights = [(op, 1)];
+        let mut pool = FAILING_POOL;
         let mut strategy = Corpus {
             list: ListMutator::new(&weights),
-            donors: &mut Pool {
-                calls: 0,
-                donor: Err("lookup"),
-            },
+            donors: &mut pool,
         };
         let mut input = vec![];
         assert_eq!(strategy.mutate_sequence(&mut input, &mut worker), Ok(None));
@@ -195,8 +201,7 @@ fn crossovers_propagate_lookup_errors_and_fall_back_on_misses() {
             let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
             assert!(matches!(
                 (op, edit),
-                (ListMutation::Splice, Some(SeqEdit::Splice))
-                    | (ListMutation::Interleave, Some(SeqEdit::Interleave))
+                (Splice, Some(SeqEdit::Splice)) | (Interleave, Some(SeqEdit::Interleave))
             ));
             assert_eq!(input, expected.list);
             assert_eq!(worker.rng.next_u64(), control.next_u64());
@@ -216,12 +221,9 @@ fn weighted_draws_match_rand_even_with_zero_weights_and_overflow() {
         &[(0, 0), (1, 1), (2, 0), (3, 3)],
         &[(0, 1), (1, u32::MAX / 2)],
     ] {
-        let dist = WeightedIndex::new(weights.iter().map(|(_, w)| w));
+        let dist = WeightedIndex::new(weights.iter().map(|(_, w)| w)).ok();
         for _ in 0..256 {
-            let expected = dist
-                .as_ref()
-                .ok()
-                .map(|d| &weights[d.sample(&mut control)].0);
+            let expected = dist.as_ref().map(|d| &weights[d.sample(&mut control)].0);
             assert_eq!(weighted_pick(weights, &mut rng), expected);
         }
         assert_eq!(rng.next_u64(), control.next_u64());
