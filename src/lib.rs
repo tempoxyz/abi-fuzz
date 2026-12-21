@@ -8,7 +8,6 @@
 //! - [`Mutator`] — perturb an existing [`DynSolValue`].
 //! - [`Dictionary`] — typed value oracle consulted by both.
 //! - [`Catalog`] — look up functions and generate arguments from pre-parsed types.
-//! - [`resources`] — sample typed state and index producers and consumers.
 //! - [`Runner`] — thin RNG holder used by foundry-style fuzz workers.
 //!
 //! Built-in implementations live in [`generators`] and [`mutators`]; pick one
@@ -44,7 +43,6 @@ mod catalog;
 pub mod dict;
 pub mod generators;
 pub mod mutators;
-pub mod resources;
 pub mod shrink;
 
 pub use catalog::{Call, Catalog};

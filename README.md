@@ -35,8 +35,6 @@ let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
 |---|---|
 | `Catalog<I>` | Cache ABI input types and look up every function matching a selector. |
 | `Runner` | Seedable RNG holder (`Runner::random()`, `Runner::seeded(seed)`). |
-| `resources::Index<K, C>` | Look up calls that produce or consume a resource kind. |
-| `resource_schema!` | Declare typed tables and enumerate resources defined by the input. |
 | `trait Generator` | Produce a `DynSolValue` from a `DynSolType`. |
 | `Constraints` | Min/max, length and exclusion bounds for `Generator::generate_constrained`. |
 | `trait ValueGenerator<T>` | Non-ABI sibling of `Generator` for host-side values (e.g. transaction envelopes). |
