@@ -1,21 +1,25 @@
-//! List-level mutations on `&[T]`.
+//! List-level mutations on slices and caller-owned vectors.
 //!
 //! Mirrors the AFL-style "queue mutation" shapes — splice, repeat, interleave,
 //! prefix-replace, suffix-replace — generic over any `T: Clone`. ABI-agnostic:
 //! the same primitives work for `Vec<u8>` corpora, transaction sequences,
 //! token streams, etc.
 //!
+//! Use [`SeqContext`] and [`SeqMutator`] for prefix-aware generation.
 //! Use [`ListEdit`] to track original positions across in-place mutations.
 //! Guard empty inputs before calling [`splice`], [`repeat`], or [`suffix_replace`].
 
 use rand::{
     Rng, RngCore,
-    distr::{Distribution, weighted::WeightedIndex},
+    distr::{Distribution, Uniform},
 };
 use std::{
     num::NonZeroUsize,
     ops::{Range, RangeInclusive},
 };
+
+mod context;
+pub use context::{Corpus, DonorPool, Local, SeqContext, SeqMutator};
 
 /// List-level mutation choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +34,7 @@ pub enum ListMutation {
     Prefix,
     /// Replace a suffix with freshly generated items.
     Suffix,
-    /// Mutate one item in a cloned sequence.
+    /// Mutate one item.
     Item,
     /// Swap two distinct positions in a sequence.
     Swap,
@@ -122,6 +126,23 @@ impl ListEdit {
     }
 }
 
+/// The sampled operation. Structural edits retain original positions for replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeqEdit {
+    /// Combined two random ranges.
+    Splice,
+    /// Mixed two sequences element by element.
+    Interleave,
+    /// Original slots replaced by fresh batches.
+    Replace(Range<usize>),
+    /// Mutated this position.
+    Item(usize),
+    /// A swap, deletion or repetition with a mapping to original positions.
+    Structural(ListEdit),
+    /// Sampled zero copies, so no position was drawn.
+    ZeroRepeat,
+}
+
 /// Default weighted mutation policy for list mutation.
 pub const DEFAULT_LIST_MUTATION_WEIGHTS: &[(ListMutation, u32)] = &[
     (ListMutation::Splice, 100),
@@ -143,7 +164,9 @@ pub struct ListMutationResult<T> {
     pub list: Vec<T>,
 }
 
-/// Configured list mutator.
+/// Configured list mutator. [`SeqMutator::mutate_sequence`] uses the input
+/// as its own donor. Use [`Corpus`] to borrow a second sequence.
+/// Both return `None` if no edit applies, or the sampled [`SeqEdit`] on success.
 #[derive(Debug, Clone)]
 pub struct ListMutator<'a> {
     /// Weighted actions to choose from.
@@ -154,10 +177,7 @@ pub struct ListMutator<'a> {
 
 impl Default for ListMutator<'static> {
     fn default() -> Self {
-        Self {
-            weights: DEFAULT_LIST_MUTATION_WEIGHTS,
-            repeat_count: 1..32,
-        }
+        Self::new(DEFAULT_LIST_MUTATION_WEIGHTS)
     }
 }
 
@@ -197,15 +217,13 @@ impl<'a> ListMutator<'a> {
         list: &[T],
         donor: Option<&[T]>,
         rng: &mut dyn RngCore,
-        mut fresh: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
-        mut mutate_item: impl FnMut(&mut T, &mut dyn RngCore) -> Result<(), E>,
+        fresh: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
+        mutate_item: impl FnMut(&mut T, &mut dyn RngCore) -> Result<(), E>,
     ) -> Result<Option<ListMutationResult<T>>, E> {
         let Some(mutation) = weighted_pick(self.weights, rng).copied() else {
             return Ok(None);
         };
-        let Some(list) =
-            self.mutate_with(mutation, list, donor, rng, &mut fresh, &mut mutate_item)?
-        else {
+        let Some(list) = self.mutate_with(mutation, list, donor, rng, fresh, mutate_item)? else {
             return Ok(None);
         };
         Ok(Some(ListMutationResult { mutation, list }))
@@ -218,38 +236,47 @@ impl<'a> ListMutator<'a> {
         list: &[T],
         donor: Option<&[T]>,
         rng: &mut dyn RngCore,
-        mut fresh: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
+        fresh: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
         mut mutate_item: impl FnMut(&mut T, &mut dyn RngCore) -> Result<(), E>,
     ) -> Result<Option<Vec<T>>, E> {
-        if list.is_empty() {
+        let Some(edit) = self.sample(mutation, list.len(), rng) else {
             return Ok(None);
-        }
-        let donor = donor.filter(|donor| !donor.is_empty()).unwrap_or(list);
-
-        let list = match mutation {
-            ListMutation::Splice => splice(list, donor, rng),
-            ListMutation::Interleave => interleave(list, donor, rng),
-            ListMutation::Prefix => prefix_replace(list, rng, &mut fresh)?,
-            ListMutation::Suffix => suffix_replace(list, rng, &mut fresh)?,
-            ListMutation::Item => {
+        };
+        let donor = donor.filter(|d| !d.is_empty()).unwrap_or(list);
+        Ok(Some(match edit {
+            SeqEdit::Splice => splice(list, donor, rng),
+            SeqEdit::Interleave => interleave(list, donor, rng),
+            SeqEdit::Replace(range) => replace(list, range, rng, fresh)?,
+            SeqEdit::Item(i) => {
                 let mut out = list.to_vec();
-                let idx = rng.random_range(0..out.len());
-                mutate_item(&mut out[idx], rng)?;
+                mutate_item(&mut out[i], rng)?;
                 out
             }
-            ListMutation::Swap | ListMutation::Delete if list.len() < 2 => return Ok(None),
-            ListMutation::Swap => swap_distinct(list, 0..list.len(), rng),
-            ListMutation::Delete => delete_at(list, 0..list.len(), rng),
-            ListMutation::Repeat => {
-                if self.repeat_count.is_empty() {
-                    return Ok(None);
-                }
-                let count = rng.random_range(self.repeat_count.clone());
-                repeat_insert(list, 0..list.len(), count, rng)
+            SeqEdit::Structural(edit) => {
+                let mut out = list.to_vec();
+                edit.apply(&mut out);
+                out
             }
-        };
+            SeqEdit::ZeroRepeat => list.to_vec(),
+        }))
+    }
 
-        Ok(Some(list))
+    fn sample(&self, op: ListMutation, len: usize, rng: &mut dyn RngCore) -> Option<SeqEdit> {
+        if len == 0 {
+            return None;
+        }
+        Some(match op {
+            ListMutation::Splice => SeqEdit::Splice,
+            ListMutation::Interleave => SeqEdit::Interleave,
+            ListMutation::Prefix => SeqEdit::Replace(0..rng.random_range(0..=len)),
+            ListMutation::Suffix => SeqEdit::Replace(len - rng.random_range(0..len)..len),
+            ListMutation::Item => SeqEdit::Item(rng.random_range(0..len)),
+            ListMutation::Swap => SeqEdit::Structural(ListEdit::swap(len, rng)?),
+            ListMutation::Delete => SeqEdit::Structural(ListEdit::delete(len, rng)?),
+            ListMutation::Repeat if self.repeat_count.is_empty() => return None,
+            ListMutation::Repeat => ListEdit::repeat(len, self.repeat_count.clone(), rng)
+                .map_or(SeqEdit::ZeroRepeat, SeqEdit::Structural),
+        })
     }
 }
 
@@ -296,14 +323,9 @@ pub fn interleave<T: Clone>(a: &[T], b: &[T], rng: &mut dyn RngCore) -> Vec<T> {
 pub fn prefix_replace<T: Clone, E>(
     seq: &[T],
     rng: &mut dyn RngCore,
-    mut factory: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
+    factory: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
 ) -> Result<Vec<T>, E> {
-    let mut out = seq.to_vec();
-    let n = rng.random_range(0..=seq.len());
-    for slot in out.iter_mut().take(n) {
-        *slot = factory(rng)?;
-    }
-    Ok(out)
+    replace(seq, 0..rng.random_range(0..=seq.len()), rng, factory)
 }
 
 /// Replace a random-length suffix of `seq` using `factory(rng)` for each new
@@ -311,14 +333,24 @@ pub fn prefix_replace<T: Clone, E>(
 pub fn suffix_replace<T: Clone, E>(
     seq: &[T],
     rng: &mut dyn RngCore,
+    factory: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
+    let start = seq.len() - rng.random_range(0..seq.len());
+    replace(seq, start..seq.len(), rng, factory)
+}
+
+fn replace<T: Clone, E>(
+    seq: &[T],
+    range: Range<usize>,
+    rng: &mut dyn RngCore,
     mut factory: impl FnMut(&mut dyn RngCore) -> Result<T, E>,
 ) -> Result<Vec<T>, E> {
-    let mut out = seq.to_vec();
-    let n = rng.random_range(0..seq.len());
-    let start = seq.len() - n;
-    for slot in out.iter_mut().skip(start) {
-        *slot = factory(rng)?;
+    let mut out = Vec::with_capacity(seq.len());
+    out.extend_from_slice(&seq[..range.start]);
+    for _ in range.clone() {
+        out.push(factory(rng)?);
     }
+    out.extend_from_slice(&seq[range.end..]);
     Ok(out)
 }
 
@@ -390,18 +422,25 @@ pub fn random_distinct_pair(range: Range<usize>, rng: &mut dyn RngCore) -> Optio
 }
 
 /// Pick one item by weight. Returns `None` if `weighted` is empty or the
-/// weights are invalid (e.g. all zero, negative). Items are not consumed.
+/// weights sum to zero or overflow `u32`. Items are not consumed.
 ///
 /// Useful for selecting a mutator strategy from a fixed table of
 /// `(item, weight)` entries — for example a corpus mutation policy where
 /// some structural mutators (swap/delete) should fire more often than others
 /// (splice/interleave).
 pub fn weighted_pick<'a, T>(weighted: &'a [(T, u32)], rng: &mut dyn RngCore) -> Option<&'a T> {
-    if weighted.is_empty() {
-        return None;
+    let total = weighted
+        .iter()
+        .try_fold(0u32, |sum, (_, w)| sum.checked_add(*w))?;
+    // Use the same draw as WeightedIndex without allocating cumulative weights.
+    let mut draw = Uniform::new(0, total).ok()?.sample(rng);
+    for (item, weight) in weighted {
+        if draw < *weight {
+            return Some(item);
+        }
+        draw -= weight;
     }
-    let dist = WeightedIndex::new(weighted.iter().map(|(_, w)| *w)).ok()?;
-    Some(&weighted[dist.sample(rng)].0)
+    None
 }
 
 /// Pick a sub-range of `seq` of length `>= min_len` positioned according to

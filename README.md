@@ -62,8 +62,9 @@ For custom policies, see the [`Generator` example](src/lib.rs) and
 
 ## Edit a call sequence
 
-Use `mutators::seq::ListMutator` for weighted list mutations. You can
-[choose a donor on demand](docs/PULL_API.md) for splicing and interleaving.
+Use `mutators::seq::ListMutator` for weighted list mutations. Implement
+[`SeqContext`](docs/PULL_API.md) to generate batches from earlier calls,
+edit a vector in place and borrow donors on demand.
 Pair `mutators::seq::ListEdit` with `mutators::IdRemap` when later
 calls refer to IDs allocated earlier. A dictionary alone cannot tell an ID
 from an amount.

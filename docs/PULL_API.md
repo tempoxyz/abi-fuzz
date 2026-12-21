@@ -1,102 +1,101 @@
-# Choosing a donor on demand
+# Mutating a sequence with one worker
 
-A donor is a second sequence borrowed from the corpus. Only `Splice` and
-`Interleave` use one. If selecting a donor is expensive, pick the operation
-first with `weighted_pick`, then pass it to `ListMutator::mutate_with`.
-Calling `mutate` here would draw a second operation. This example uses `rand` 0.9.
+Use `ListMutator::mutate` for independent callbacks over a borrowed slice.
+If you already picked an operation, `mutate_with` avoids a second draw.
+Use `SeqMutator::mutate_sequence` when you own the vector and need the same
+worker for generation, item mutation and random draws.
+
+| Strategy | When to use it | Result |
+|---|---|---|
+| `Local` | You already chose an append, replacement or item index. No `Clone` bound. | `bool` |
+| `ListMutator` | Pick a weighted edit, using the input itself for crossovers. | `Option<SeqEdit>` |
+| `Corpus` | Borrow a second sequence only for splice or interleave. | `Option<SeqEdit>` |
+
+## Generate from the edited prefix
+
+A `SeqContext` borrows the worker for one operation at a time. Each call to
+`fresh` sees every earlier batch in the edit. Here a transfer needs a preceding
+mint. The generator can return both together or reuse an earlier mint.
+The example uses `rand` 0.9.
 
 ```rust
-use abi_fuzz::mutators::seq::{ListMutation, ListMutator, weighted_pick};
-use rand::{Rng, RngCore, seq::IndexedRandom};
+use abi_fuzz::{Runner, mutators::seq::{
+    Corpus, DonorPool, ListMutation, ListMutator, Local, SeqContext, SeqEdit, SeqMutator,
+}};
+use rand::{RngCore, seq::IndexedRandom};
 use std::convert::Infallible;
 
-fn mutate(
-    list: &ListMutator<'_>,
-    input: &[u8],
-    corpus: &[Vec<u8>],
-    rng: &mut dyn RngCore,
-) -> Option<Vec<u8>> {
-    let &op = weighted_pick(list.weights, rng)?;
-    let donor = match op {
-        ListMutation::Splice | ListMutation::Interleave => corpus.choose(rng).map(Vec::as_slice),
-        _ => None,
-    };
-    list.mutate_with::<_, Infallible>(
-        op,
-        input,
-        donor,
-        rng,
-        |rng| Ok(rng.random()),
-        |byte, _| {
-            *byte ^= 1;
-            Ok(())
-        },
-    )
-    .expect("byte generation and mutation are infallible")
+#[derive(Clone, Debug, PartialEq)]
+enum Call { Mint(u64), Transfer(u64) }
+
+struct Worker(Runner);
+
+impl SeqContext for Worker {
+    type Item = Call;
+    type Error = Infallible;
+    type Batch = Vec<Call>;
+
+    fn rng(&mut self) -> impl RngCore + '_ { &mut self.0 }
+
+    fn max_batch_len(&self) -> usize { 2 }
+
+    fn fresh(&mut self, prefix: &[Call]) -> Result<Vec<Call>, Infallible> {
+        if let Some(Call::Mint(amount)) = prefix.last() {
+            return Ok(vec![Call::Transfer(*amount)]);
+        }
+        let amount = self.0.next_u64();
+        Ok(vec![Call::Mint(amount), Call::Transfer(amount)])
+    }
+
+    fn mutate_item(&mut self, prefix: &[Call], item: &mut Call) -> Result<bool, Infallible> {
+        let (Some(Call::Mint(limit)), Call::Transfer(amount)) = (prefix.last(), item) else {
+            return Ok(false);
+        };
+        *amount = *limit / 2;
+        Ok(true)
+    }
 }
 
-let list = ListMutator::new(&[(ListMutation::Interleave, 1)]);
-let mut rng = abi_fuzz::Runner::seeded([7; 32]);
-// Interleaving stops at the shorter sequence.
-assert_eq!(mutate(&list, &[7, 7], &[vec![7]], &mut rng), Some(vec![7]));
+let mut worker = Worker(Runner::seeded([7; 32]));
+let mut calls = vec![Call::Mint(100)];
+assert!(Local::Append.mutate_sequence(&mut calls, &mut worker).unwrap());
+assert!(Local::Item(1).mutate_sequence(&mut calls, &mut worker).unwrap());
+assert_eq!(calls, [Call::Mint(100), Call::Transfer(50)]);
+
+struct Archive(Vec<Vec<Call>>);
+
+impl DonorPool<Call> for Archive {
+    type Error = Infallible;
+
+    fn pick(&mut self, rng: &mut dyn RngCore) -> Result<Option<&[Call]>, Infallible> {
+        Ok(self.0.choose(rng).map(Vec::as_slice))
+    }
+}
+
+let mut archive = Archive(vec![vec![Call::Mint(25)]]);
+let mut strategy = Corpus {
+    list: ListMutator::new(&[(ListMutation::Interleave, 1)]),
+    donors: &mut archive,
+};
+assert_eq!(strategy.mutate_sequence(&mut calls, &mut worker), Ok(Some(SeqEdit::Interleave)));
+assert_eq!(calls.len(), 1);
 ```
 
-A missing or empty donor falls back to the input. If you switch from eager
-sampling, skipping a random draw changes subsequent results for the same seed.
+## Edit guarantees
 
-## When generation depends on earlier calls
+- Prefix and suffix edits call `fresh` once per original slot. Use `[T; 1]` for
+  single items. An empty batch or one above `max_batch_len()` skips the whole
+  edit. The default has no cap. Bound generation in the worker before allocating.
+- Generation and lookup errors leave the input intact. RNG draws and worker
+  state persist. Item mutation is in place, so leave the item unchanged on
+  `false` or error. Rebuild or discard any speculative state after a failed edit.
+- `false` and `None` mean skipped. A sampled zero-length replacement or zero
+  repeats still returns `Some`. Use `SeqEdit::Structural(edit)` to
+  [repair IDs during replay](../examples/dependencies.rs).
+- A missing or empty donor falls back to the input. If your harness draws
+  corpus indices up front, keep those draws and defer only the lookup.
+  Implement `SeqMutator` for custom scheduling or crossover semantics.
 
-Suppose a fuzzer keeps `createToken() → A` and regenerates the next two calls.
-If it generates `mint(A, 100)` first, the generator for `transfer(A, 50)` needs
-to see that new mint. The original sequence might have minted a different token.
-
-Today, the [sequence API](../src/mutators/seq.rs) passes only the RNG to the
-generator. A callback can capture a resource pool and update it after each
-prediction. If the harness learns IDs during execution, it can also
-[repair references during replay](../examples/dependencies.rs).
-
-## Proposed design
-
-These three traits were tested in a separate prototype. The crate does not
-export them.
-
-| Trait | Responsibility | Benefit |
-|---|---|---|
-| `SeqContext` | Generate a batch or mutate one item using the edited prefix. | Both operations can borrow the same worker, RNG and resource state in turn. |
-| `DonorPool` | Lend a sequence when a strategy requests one. | Local edits need no corpus. A strategy can defer fetching a donor while preserving index draws. |
-| `SeqMutator` | Apply an edit to a caller-owned vector using a context. | Strategies can share edit mechanics while choosing their own operation order and result type. |
-
-### Why one context?
-
-Rust rejects two closures that both capture `&mut self` for the same
-`mutate_with` call, even if only one runs. Today, callers can borrow disjoint
-fields or dispatch the operation first. A single context lets the strategy
-borrow the worker for one method call at a time.
-
-- `fresh(prefix)` returns a batch. A single call fits in `[T; 1]`. A prerequisite
-  and its consumer can arrive together in a `Vec<T>`. The next prefix includes
-  the entire batch.
-- `mutate_item(prefix, item)` borrows earlier items and the current item
-  separately, so the harness can inspect history without cloning it.
-- A harness can build its pool on first use and update it once per generated
-  item. Across N items, rebuilding from every prefix would visit O(N²) items.
-  Incremental updates need O(N) visits.
-
-The harness still supplies block context and execution feedback. A prefix
-cannot tell you whether a call reverted. A fuzzer that already tracks
-resources incrementally gains a way to reuse that logic across strategies.
-
-### What the prototype established
-
-The prototype matched outputs and subsequent RNG draws for 8,704 list
-mutations and 768 transaction edits, including multi-transaction replacements.
-
-A separate check used [Foundry's sequence logic](https://github.com/foundry-rs/foundry/blob/7c6efbfae377f98f686a5b3d2d6fb56c927de1eb/crates/evm/fuzz/src/sequence.rs#L351-L401)
-with mock transactions. Foundry draws two corpus indices and can select either
-as the source. In a three-entry corpus, drawing just one index changed the
-source for 42 of 128 seeds. Keeping both draws and deferring the unused lookup
-preserved the selection.
-
-Before making these traits public, measure allocation and throughput, check
-whether the adapters simplify both integrations, and define batch limits and
-what happens to host state when generation fails.
+The harness owns execution feedback and block context. For long replacements,
+build resource state once and update it per batch. Rescanning every prefix
+makes generation quadratic.
