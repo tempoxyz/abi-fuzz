@@ -46,18 +46,57 @@ sampling, skipping a random draw changes subsequent results for the same seed.
 
 ## When generation depends on earlier calls
 
-For prefix and suffix replacement, the [sequence API](../src/mutators/seq.rs)
-passes the RNG to a callback for each new item. The callback can capture a
-resource pool and update it after each prediction. For IDs learned during
-execution, see the [replay example](../examples/dependencies.rs).
+Suppose a fuzzer keeps `createToken() → A` and regenerates the next two calls.
+If it generates `mint(A, 100)` first, the generator for `transfer(A, 50)` needs
+to see that new mint. The original sequence might have minted a different token.
 
-The earlier draft proposed `DonorPool`, `FreshFactory`, `ItemMutator` and
-`SeqMutator`. These traits never shipped. The draft passed two closures that
-both borrowed the same worker mutably. Rust rejects those simultaneous borrows
-even when only one callback runs. Borrow disjoint fields or select the operation
-before borrowing the worker and call the relevant primitive directly.
+Today, the [sequence API](../src/mutators/seq.rs) passes only the RNG to the
+generator. A callback can capture a resource pool and update it after each
+prediction. If the harness learns IDs during execution, it can also
+[repair references during replay](../examples/dependencies.rs).
 
-One option for a future callback is to expose the already-edited prefix.
-For example, the second replacement could see the first replacement. That
-slice alone cannot tell a generator whether a call reverted or which block
-context applied. Keep those decisions in the harness.
+## Proposed design
+
+These three traits were tested in a separate prototype. The crate does not
+export them.
+
+| Trait | Responsibility | Benefit |
+|---|---|---|
+| `SeqContext` | Generate a batch or mutate one item using the edited prefix. | Both operations can borrow the same worker, RNG and resource state in turn. |
+| `DonorPool` | Lend a sequence when a strategy requests one. | Local edits need no corpus. A strategy can defer fetching a donor while preserving index draws. |
+| `SeqMutator` | Apply an edit to a caller-owned vector using a context. | Strategies can share edit mechanics while choosing their own operation order and result type. |
+
+### Why one context?
+
+Rust rejects two closures that both capture `&mut self` for the same
+`mutate_with` call, even if only one runs. Today, callers can borrow disjoint
+fields or dispatch the operation first. A single context lets the strategy
+borrow the worker for one method call at a time.
+
+- `fresh(prefix)` returns a batch. A single call fits in `[T; 1]`. A prerequisite
+  and its consumer can arrive together in a `Vec<T>`. The next prefix includes
+  the entire batch.
+- `mutate_item(prefix, item)` borrows earlier items and the current item
+  separately, so the harness can inspect history without cloning it.
+- A harness can build its pool on first use and update it once per generated
+  item. Across N items, rebuilding from every prefix would visit O(N²) items.
+  Incremental updates need O(N) visits.
+
+The harness still supplies block context and execution feedback. A prefix
+cannot tell you whether a call reverted. A fuzzer that already tracks
+resources incrementally gains a way to reuse that logic across strategies.
+
+### What the prototype established
+
+The prototype matched outputs and subsequent RNG draws for 8,704 list
+mutations and 768 transaction edits, including multi-transaction replacements.
+
+A separate check used [Foundry's sequence logic](https://github.com/foundry-rs/foundry/blob/7c6efbfae377f98f686a5b3d2d6fb56c927de1eb/crates/evm/fuzz/src/sequence.rs#L351-L401)
+with mock transactions. Foundry draws two corpus indices and can select either
+as the source. In a three-entry corpus, drawing just one index changed the
+source for 42 of 128 seeds. Keeping both draws and deferring the unused lookup
+preserved the selection.
+
+Before making these traits public, measure allocation and throughput, check
+whether the adapters simplify both integrations, and define batch limits and
+what happens to host state when generation fails.
