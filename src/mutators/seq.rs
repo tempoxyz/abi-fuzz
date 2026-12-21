@@ -39,6 +39,9 @@ pub enum ListMutation {
 }
 
 /// A structural edit with positions in the original list.
+///
+/// Apply one edit to the list it was sampled from. Use [`Self::origin`] to
+/// look up saved results for [`IdRemap`](super::IdRemap) during replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListEdit {
     /// Remove one item.
@@ -77,7 +80,8 @@ impl ListEdit {
         })
     }
 
-    /// First position that may change, for replaying only the affected suffix.
+    /// First position that may change. Resume here if the harness has a
+    /// snapshot of the state immediately before this position.
     pub fn start(self) -> usize {
         match self {
             Self::Delete(i) | Self::Repeat { index: i, .. } => i,
@@ -86,6 +90,7 @@ impl ListEdit {
     }
 
     /// Original position of an item at `index` in the edited list.
+    /// All copies of a repeated item share the same original position.
     pub fn origin(self, index: usize) -> usize {
         match self {
             Self::Delete(i) if index >= i => index + 1,

@@ -79,8 +79,15 @@ impl<M: Mutator> AbiMutator<M> {
     }
 }
 
-/// Changed unsigned IDs during replay, keyed by caller-defined namespace and original ID.
-/// IDs must be unique within a namespace. Sites are positions in the original sequence.
+/// Repairs top-level uint references as a harness replays an edited sequence.
+///
+/// Use a fresh map per replay. Visit calls in edited order and pass their original
+/// positions from [`ListEdit::origin`](super::seq::ListEdit::origin) to both
+/// [`rewrite`](Self::rewrite) before execution and [`record`](Self::record) afterwards.
+/// Only producers preceding the consumer in both orders can affect it.
+///
+/// `TKind` scopes IDs that are unique within a namespace, such as a contract and
+/// resource kind. `TSite` must order original calls, including calls within a batch.
 #[derive(Debug)]
 pub struct IdRemap<TKind, TSite> {
     changed: BTreeMap<(TKind, U256), (TSite, U256)>,
@@ -100,8 +107,9 @@ impl<TKind: Ord, TSite: Ord> IdRemap<TKind, TSite> {
         self.changed.is_empty()
     }
 
-    /// Record a producer after replay. A repeated producer supersedes its
-    /// previous copy, including when it failed (`None`) or returned its old ID.
+    /// Pair an original ID with its replayed value. Skip deleted producers.
+    /// A repeated producer supersedes its previous copy, including when it
+    /// failed (`None`) or returned its old ID.
     pub fn record(&mut self, site: TSite, kind: TKind, old: U256, new: Option<U256>) {
         if let Some(id) = new.filter(|&id| id != old) {
             self.changed.insert((kind, old), (site, id));
@@ -110,9 +118,10 @@ impl<TKind: Ord, TSite: Ord> IdRemap<TKind, TSite> {
         }
     }
 
-    /// Before replaying a consumer, map its top-level uint arguments once.
-    /// Supply one namespace per argument, with `None` for unbound inputs.
-    /// Returns `None` if unchanged, decoding fails, or the input fails to round-trip.
+    /// Rewrite each bound uint once. Pass calldata including the selector and
+    /// one namespace per argument in ABI order, with `None` for unbound inputs.
+    /// Replacements wider than the argument are skipped. Keep the original
+    /// bytes on `None` (unchanged, undecodable or failed ABI round-trip).
     pub fn rewrite(
         &self,
         site: TSite,

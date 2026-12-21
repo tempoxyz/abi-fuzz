@@ -1,40 +1,22 @@
-# Pull-API worked example: `SeqMutator` + `TxMutator`
+# Design draft for a pull-based sequence mutator
 
-Shows the concrete pull-API fix for foundry's
-`new_inputs` corpus-mutation loop, where push-leakage hides as
-closures-rebuilt-per-call.
+> **Historical proposal.** The snippets are pseudocode. The crate does not
+> export `SeqMutator`, `DonorPool`, `Tiered` or `mutate_with_pool`.
+> See the [README](../README.md#edit-a-call-sequence) and
+> [executable replay example](../examples/dependencies.rs) for the current API.
 
-## The smell
+## Original motivation
 
-Foundry's invariant `new_inputs` is a 130-line `match` over a local
-`MutationType` enum. Each arm:
+This draft explored how Foundry could select a donor only when splicing or
+interleaving sequences, while keeping generation and mutation state in one
+place. The current [sequence API](../src/mutators/seq.rs) lets the harness
+pick an action with `weighted_pick`, borrow a donor if needed and call
+`ListMutator::mutate_with`.
 
-- picks `primary` / `secondary` from `in_memory_corpus`,
-- builds `fresh` / `mutate_item` closures inline,
-- calls one of `abi_fuzz::mutators::seq::{splice,interleave,prefix_replace,...}`,
-- threads `self`-bound state (`abi_mutate`, `generated_tx`, `targets`,
-  `fuzz_state`) through every closure.
+## Proposed abi-fuzz additions
 
-Every `MutationType` variant is 1:1 with abi-fuzz's existing
-[`ListMutation`](../src/mutators/seq.rs#L19) — foundry is reimplementing the dispatch.
-The closures-per-call pattern is the push-leakage:
-
-1. Foundry must **know every mutator name** to write the match.
-2. Foundry must **thread `&mut self` through every closure**, fighting the
-   borrow checker (`abi_mutate` and `generated_tx` both want `&mut self`,
-   the donor pool wants `&self.in_memory_corpus`).
-3. Foundry must **pre-pick the donor** even for variants that don't use it
-   (Repeat / Swap / Delete / Item / Prefix / Suffix).
-
-The fix is one stateful mutator object, built once, that implements
-`SeqMutator<BasicTxDetails>` — same trait shape we already use for
-`Mutator<DynSolValue>` in abi-fuzz core ([src/lib.rs:82](../src/lib.rs#L82)).
-
-## abi-fuzz additions
-
-Four traits + one default impl, all in [`src/mutators/seq.rs`](../src/mutators/seq.rs).
-None of them break existing callers — the closure-taking
-`ListMutator::mutate` keeps working.
+The proposal would add four traits and a default implementation alongside
+the existing closure-based `ListMutator::mutate`.
 
 ### Three small traits
 
@@ -93,7 +75,7 @@ impl<T, F: FnMut(&mut T, &mut dyn RngCore)> ItemMutator<T> for F {
 /// current list, the donor pool, and the RNG.
 ///
 /// This is the pull-API surface for sequence mutation — analogous to the
-/// existing `Mutator<DynSolValue>` for value-level mutation.
+/// existing `Mutator` for value-level mutation.
 pub trait SeqMutator<T: Clone> {
     fn mutate_sequence(
         &mut self,
@@ -269,14 +251,10 @@ impl SeqMutator<BasicTxDetails> for TxMutator {
 }
 ```
 
-> Note the `&mut self` reborrow inside `mutate_sequence`: both closures
-> capture `&mut self`, but they fire one at a time (they're inside
-> `mutator.mutate_with_pool`'s sequential body, not concurrent). The
-> borrow checker accepts this because `FnMut` closures may re-borrow on
-> each call. If you hit "captured here previously by mutable reference",
-> the fix is to inline `mutate_with_pool` and use `self.generated_tx` /
-> `self.mutate_item` directly without intermediate closures — same
-> behaviour, simpler borrow profile.
+> **Borrowing limitation.** Both closures above capture `&mut self` at the
+> same time. Rust rejects this even if the callbacks run sequentially.
+> Borrow separate generator and mutator fields as in `ListSeqMutator` above,
+> or dispatch the chosen operation before borrowing shared state.
 
 ## The collapsed `new_inputs`
 
@@ -329,7 +307,7 @@ pub fn new_inputs(
 130 lines → ~25. No `MutationType` enum, no per-arm closure-rebuilding,
 no `match`.
 
-## Why this is the *right* version of "build once"
+## Intended trade-offs
 
 1. **The closures-per-call shape was never the API** — it was a
    conservative-trait workaround in the original `ListMutator::mutate`
@@ -337,10 +315,8 @@ no `match`.
    always wanted.
 2. **`TxMutator` plays both roles via one struct** — `FreshFactory` for
    `Prefix`/`Suffix`, `ItemMutator` for `Item`. No need for two objects.
-3. **The borrow problem disappears structurally** — `TxMutator` owns the
-   pieces `abi_mutate` and `generated_tx` need (`rand_gen`, `targets`,
-   `fuzz_state`). The corpus loop borrows `&mut self.tx_mutator`
-   *disjointly* from `&self.in_memory_corpus`.
+3. **The corpus can be borrowed separately.** The two callbacks still
+   need disjoint mutable state, as described above.
 4. **`MutationType` enum goes away** — foundry never names a variant. The
    weights table is the only thing foundry hands to abi-fuzz;
    `ListMutation` lives entirely there.
@@ -353,7 +329,7 @@ no `match`.
 `TxMutator::abi_mutate` calls `self.rand_gen.generate(...)`, which already
 pulls from the three-tier `Tiered<StaticTokens, TokenSet, TokenSet>` via
 the existing `Dictionary` consultation at
-[generators/mod.rs:77](../src/generators/mod.rs#L77).
+[`RandomGenerator`](../src/generators/mod.rs).
 The per-iteration handshake (`reset_local` / `feed_local` / `promote_used`)
 is identical to the foundry loop — `TxMutator` owns the `RandomGenerator`, so the
 methods forward as `self.tx_mutator.rand_gen.reset_local()` etc., or even
@@ -404,4 +380,4 @@ bottom with no inline dispatch table.
 ## References
 
 - [`src/mutators/seq.rs`](../src/mutators/seq.rs) — `ListMutator`, `ListMutation`, `weighted_pick`
-- [`src/lib.rs`](../src/lib.rs) — existing `Generator` / `Mutator` / `Runner` traits
+- [`src/lib.rs`](../src/lib.rs) — `Generator` and `Mutator` traits, `Runner` struct

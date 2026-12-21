@@ -1,120 +1,99 @@
 # abi-fuzz
 
-Minimal type-driven fuzzing primitives for Solidity ABIs.
+Generate Solidity calldata, mutate typed arguments and repair references across
+call sequence edits. Your harness chooses the targets, executes calls and keeps
+the corpus.
 
-The crate centers on two traits:
+## Setup
 
-- `Generator` produces fresh `DynSolValue`s from `DynSolType`s.
-- `Mutator` changes existing `DynSolValue`s while preserving their ABI type.
-
-Built-in generators, mutators, dictionaries, and samplers are deliberately
-small and composable so downstream fuzzers can choose their own biasing,
-scheduling, corpus, and feedback strategy.
-
-The crate is not published to crates.io yet; depend on it from git:
+Use Rust 1.88 or newer. Add Alloy to parse and encode the ABI in the snippets below.
 
 ```toml
 [dependencies]
 abi-fuzz = { git = "https://github.com/tempoxyz/abi-fuzz" }
+alloy-dyn-abi = "1.5"
+alloy-json-abi = "1.5"
+alloy-primitives = "1.5"
 ```
 
-Requires Rust 1.88 or newer.
+## Generate a call
+
+Use `Generator::generate_calldata` for fresh inputs. The result includes the
+four-byte selector. Keep one seeded `Runner` per worker for reproducible draws.
 
 ```rust
-use abi_fuzz::{Generator, generators::RandomGenerator};
+use abi_fuzz::{Generator, Runner, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
-let func = Function::parse("transfer(address,uint256)").unwrap();
-let mut rng = abi_fuzz::Runner::random();
-let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
+let transfer = Function::parse("transfer(address,uint256)").unwrap();
+let mut rng = Runner::seeded([7; 32]);
+let input = RandomGenerator::default().generate_calldata(&transfer, &mut rng);
+assert_eq!(&input[..4], transfer.selector().as_slice());
 ```
 
-## What's in the box
+For many targets, build a `Catalog` once and use `matching` to look up candidate
+functions. Resolve selector collisions against the call target in your harness.
 
-| Item | Purpose |
-|---|---|
-| `Catalog<I>` | Cache ABI input types and look up every function matching a selector. |
-| `Runner` | Seedable RNG holder (`Runner::random()`, `Runner::seeded(seed)`). |
-| `trait Generator` | Produce a `DynSolValue` from a `DynSolType`. |
-| `Constraints` | Min/max, length and exclusion bounds for `Generator::generate_constrained`. |
-| `trait ValueGenerator<T>` | Non-ABI sibling of `Generator` for host-side values (e.g. transaction envelopes). |
-| `trait Mutator` | Mutate an existing `DynSolValue` in a type-preserving way. |
-| `RandomGenerator` | Uniform, mixed, or dictionary-biased sampling over ABI type domains. |
-| `EchidnaGenerator` | Echidna-style integer bucket sampling. |
-| `ScheduledMutator` | Pick a uniformly random number of inner mutators per call (LibAFL `StdScheduledMutator`). |
-| `RecursiveMutator` / `SpliceMutator` | Type-preserving value mutation and dictionary-backed subtree splicing. |
-| `AbiMutator` | Apply a value mutator to function arguments or whole calldata. |
-| `FieldMutator` | Weighted pick of a caller-defined field/action to mutate. |
-| `mutators::seq` | Sequence-level operations (splice, repeat, interleave, delete, swap) for call sequences. |
-| [`ListEdit` / `IdRemap`](examples/dependencies.rs) | Track original positions and repair references to replayed uint IDs. |
-| `mutators::havoc` | Byte-level havoc primitives (bit flips, interesting constants, arithmetic). |
-| `Dictionary` / `TokenSet` / `LayeredDict` | Typed value dictionaries for generation and mutation bias. |
-| `generators::sampler::*` | Per-type sampling functions (`sample_uint`, `sample_bytes`, etc.) so you don't re-derive bit-width math when writing your own generator. |
+## Reuse observed values
 
-## Try it
-
-```bash
-cargo test
-cargo run --example tokens
-cargo run --example dependencies
-```
-
-## Why composable?
-
-Production fuzzers want different things:
-
-- **Property-based testing** (Hypothesis/QuickCheck-style) wants boundary bias and shrinking.
-- **Coverage-guided** (AFL++/LibAFL/foundry) wants a token dictionary, havoc, splice.
-- **Smart-contract fuzzers** (Echidna, Medusa, foundry-invariant) want per-call sequencing, sender filters, pSynthA-style dictionary mixing.
-
-Bundling all of that here would force opinionated choices on every user.
-Instead, ship the two traits and let consumers compose:
+Feed decoded values into a `TokenSet` under their exact ABI types.
+`AbiMutator` picks an argument and `SpliceMutator` replaces a randomly selected
+node with a value of the same type. A dictionary miss leaves it unchanged.
 
 ```rust
-use abi_fuzz::{Generator, generators::RandomGenerator};
-use alloy_dyn_abi::{DynSolType, DynSolValue};
-use alloy_primitives::Address;
-use rand::{Rng, RngCore};
+use abi_fuzz::{Runner, TokenSet, mutators::{AbiMutator, SpliceMutator}};
+use alloy_dyn_abi::{DynSolType, JsonAbiExt};
+use alloy_json_abi::Function;
 
-// Custom generator: bias addresses toward a known set, delegate everything else
-// (including composites, which recurse through `inner`) to `RandomGenerator`.
-struct MyGen {
-    known: Vec<Address>,
-    inner: RandomGenerator,
-}
+let close = Function::parse("close(uint64 id)").unwrap();
+let input = close.abi_encode_input(&[1u64.into()]).unwrap();
+let mut known = TokenSet::new(Some(256));
+known.insert(DynSolType::Uint(64), 7u64.into());
 
-impl Generator for MyGen {
-    fn generate(&mut self, ty: &DynSolType, rng: &mut dyn RngCore) -> DynSolValue {
-        if matches!(ty, DynSolType::Address) {
-            return DynSolValue::Address(self.known[rng.random_range(0..self.known.len())]);
-        }
-        self.inner.generate(ty, rng)
-    }
-}
+let mut rng = Runner::seeded([7; 32]);
+let mut mutator = AbiMutator::new(SpliceMutator::new(&known));
+let changed = mutator.mutate_calldata(&close, &input, &mut rng).unwrap();
+assert_eq!(changed.as_ref(), close.abi_encode_input(&[7u64.into()]).unwrap());
 ```
 
-Note that composite types handled by `inner` recurse through `inner`, not
-`MyGen`, so addresses nested in tuples or arrays are not biased. To bias nested
-leaves too, handle the composite variants in `MyGen` and recurse through
-`self.generate`.
+Use `RecursiveMutator` to perturb existing values without a dictionary.
+For custom policies, see the [`Generator` example](src/lib.rs) and
+[token storage and mutation example](examples/tokens.rs).
 
-## Recipe
+## Edit a call sequence
 
-The repo's `examples/tokens.rs` file is a copy-pasteable implementation of a
-LibAFL-style `Tokens` map, token replacement/insertion mutators, and an
-Echidna-style `enhanceConstants` neighborhood expander.
+Use `mutators::seq::ListMutator` for weighted list mutations, including splicing
+from a donor. Pair `mutators::seq::ListEdit` with `mutators::IdRemap` when later
+calls refer to IDs allocated earlier. A dictionary alone cannot tell an ID
+from an amount.
 
-It lives outside the core crate surface so downstream fuzzers can adapt the
-same pattern to their own corpus and feedback loop.
+In [dependencies.rs](examples/dependencies.rs), deleting the first `open()`
+changes the second call's ID from 2 to 1. The harness repairs `close(2, 2)`
+to `close(1, 2)`, preserving the amount.
 
-## Non-goals
+1. Save outputs by original position, keeping a slot for each failed call.
+2. Sample an edit with `ListEdit::delete`, `swap` or `repeat` and apply it in place.
+3. Restore the initial state and start a fresh `IdRemap`. For each edited call
+   at index `i`, use `edit.origin(i)` for both operations.
+   - Before execution, pass `rewrite` a namespace per top-level uint reference
+     and `None` for every other argument. Keep the calldata if it returns `None`.
+   - After execution, call `record` for each original ID with its replayed value
+     or `None` on failure. The latest copy of a repeated call wins.
 
-- No `proptest` integration — use `proptest`'s strategy macros if that's your harness; `RandomGenerator::generate(...)` plugs into anything that gives you an RNG.
-- No `arbitrary` integration — same reason. You can write a one-liner `impl Arbitrary for MyWrapper` if you want it.
-- No EVM, no revm, no source-AST literal collection — those are the consumer's job.
-- No shrinking engine in core (the `shrink` module is a placeholder) — counterexample minimization is
-  consumer-specific (foundry minimizes call sequences, Hypothesis minimizes
-  byte streams).
+IDs must be unique within a namespace, such as a contract and resource kind.
+The example matches ABI names and types as a single-contract heuristic.
+Leave ambiguous inputs unbound. A deleted producer leaves its references unchanged.
+
+## Try it locally
+
+Run these commands from the repository root.
+
+```sh
+cargo run --example dependencies
+cargo run --example tokens
+cargo test
+cargo doc --no-deps --open
+```
 
 ## License
 

@@ -3,10 +3,8 @@
 A reference list of distinct primitives across the four most-cited fuzzers in
 the space, deduplicated and mapped onto `DynSolType` / `DynSolValue` semantics.
 
-This is **not** what `abi-fuzz` ships in core. The core deliberately exposes
-only `Generator`, `Mutator`, `RandomGenerator`, `ScheduledMutator`, and the
-`sampler::*` helpers. Everything below is what a user/contrib crate would
-implement on top.
+Names below describe strategies across fuzzers. See the [README](../README.md)
+for the current abi-fuzz API and runnable examples.
 
 ## Generators (fresh inputs from a `DynSolType`)
 
@@ -101,28 +99,27 @@ implement on top.
 | `NeighborhoodExpander<T>` | Echidna `enhanceConstants` | For each `uint/int` seed, expand to `±3` at all widths; for each `bytes/string`, generate zero-padded `bytesN` variants. |
 | `CoverageFedTokens<T>` | foundry `EvmFuzzState`, AFL++ CmpLog/RedQueen | Insert words observed during execution (storage diffs, return data, PUSH bytes, sancov trace-cmp). |
 
-## Mapping of which fuzzer ships which primitive
+## Strategy comparison
 
 ```diagram
-                          AFL++   QC    Hyp   Echidna  abi-fuzz core
-─────────────────────────────────────────────────────────────────────
-RandomGenerator             ✓      ✓     ✓      ✓        ✓
-WeightedGenerator           ✓      –     ✓      ✓        impl
-SmallValueGenerator         –      –     ✓      ✓        impl
-PowerOfTwoGenerator         –      –     –      ✓        impl
-DictGenerator               ✓      –     –      ✓        impl
-HavocMutator                ✓      –     –      partial  impl
-TokenReplace/Insert/Splice  ✓      –     –      –        impl
-ListExpand/Delete/Swap      ✓ (bytes)–   –      ✓        impl
-ListSplice/Interleave       ✓ (bytes)–   –      ✓        impl
-GaussianNoise               –      –     –      –        impl
-ShrinkToZero/False/Shorter  –      ✓     ✓      ✓        impl
-DeltaDebug shrinker         ✓      –     ✓      –        impl
-WeightedScheduler           ✓      –     –      ✓        impl
-MOptScheduler               ✓      –     –      –        impl
-DeterministicWalker         ✓      –     –      –        impl
-NeighborhoodExpander        –      –     –      ✓        impl
-CoverageFedTokens           ✓      –     –      ✓        impl
-─────────────────────────────────────────────────────────────────────
-"impl" = downstream user implements the trait; not in core.
+                          AFL++   QC    Hyp   Echidna
+─────────────────────────────────────────────────────────
+RandomGenerator             ✓      ✓     ✓      ✓
+WeightedGenerator           ✓      –     ✓      ✓
+SmallValueGenerator         –      –     ✓      ✓
+PowerOfTwoGenerator         –      –     –      ✓
+DictGenerator               ✓      –     –      ✓
+HavocMutator                ✓      –     –      partial
+TokenReplace/Insert/Splice  ✓      –     –      –
+ListExpand/Delete/Swap      ✓ (bytes)–   –      ✓
+ListSplice/Interleave       ✓ (bytes)–   –      ✓
+GaussianNoise               –      –     –      –
+ShrinkToZero/False/Shorter  –      ✓     ✓      ✓
+DeltaDebug shrinker         ✓      –     ✓      –
+WeightedScheduler           ✓      –     –      ✓
+MOptScheduler               ✓      –     –      –
+DeterministicWalker         ✓      –     –      –
+NeighborhoodExpander        –      –     –      ✓
+CoverageFedTokens           ✓      –     –      ✓
+─────────────────────────────────────────────────────────
 ```
