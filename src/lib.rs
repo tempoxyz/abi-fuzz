@@ -49,10 +49,11 @@ pub mod shrink;
 pub use catalog::{Call, Catalog};
 pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
 
-/// Compiles the README's Rust snippets as doctests so they stay in sync with the API.
+/// Compile integration snippets against the public API.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
-struct ReadmeDoctests;
+#[doc = include_str!("../docs/PULL_API.md")]
+struct IntegrationDoctests;
 
 /// Produces fresh [`DynSolValue`]s from a [`DynSolType`].
 ///
