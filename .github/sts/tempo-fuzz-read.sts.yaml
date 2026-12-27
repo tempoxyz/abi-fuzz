@@ -1,0 +1,10 @@
+# Lets tempoxyz/tempo-fuzz's CI (ci.yml, on pull requests and main) read this repository through
+# github-sts, so Cargo can fetch the abi-fuzz git dependency. Read-only contents, that workflow
+# only, no stored cross-repository credential.
+subject_pattern:
+  - repo:tempoxyz@211589300/tempo-fuzz@1496189612:(ref:refs/heads/main|pull_request)
+claim_pattern:
+  job_workflow_ref: tempoxyz/tempo-fuzz/\.github/workflows/ci\.yml@refs/(heads/main|pull/[0-9]+/merge)
+permissions:
+  contents: read
+max_ttl: 15m
