@@ -96,7 +96,7 @@ for the current abi-fuzz API and runnable examples.
 | Name | Source | Behavior |
 |---|---|---|
 | `InMemoryTokens` | LibAFL `Tokens` | `HashMap<DynSolType, IndexSet<...>>`. |
-| `NeighborhoodExpander<T>` | Echidna `enhanceConstants` | For each `uint/int` seed, expand to `±3` at all widths; for each `bytes/string`, generate zero-padded `bytesN` variants. |
+| `NeighborhoodExpander<T>` | Echidna `enhanceConstants` | For each `uint/int` seed, expand to `±3` at all widths, and for each `bytes/string`, generate zero-padded `bytesN` variants. |
 | `CoverageFedTokens<T>` | foundry `EvmFuzzState`, AFL++ CmpLog/RedQueen | Insert words observed during execution (storage diffs, return data, PUSH bytes, sancov trace-cmp). |
 
 ## Strategy comparison
