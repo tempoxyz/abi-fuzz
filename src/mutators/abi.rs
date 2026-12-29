@@ -48,8 +48,8 @@ impl<M: Mutator> AbiMutator<M> {
         let rounds = rng.random_range(self.rounds.clone()).max(1);
         for _ in 0..rounds {
             let idx = rng.random_range(0..len);
-            let old = std::mem::replace(&mut values[idx], DynSolValue::Bool(false));
-            values[idx] = self.value.mutate(&types[idx], old, rng);
+            // The values are returned whether or not this round wrote one.
+            self.value.mutate(&types[idx], &mut values[idx], rng);
         }
         values
     }

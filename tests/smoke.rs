@@ -53,13 +53,9 @@ fn user_extends_generator() {
 struct Regenerate(RandomGenerator);
 
 impl Mutator for Regenerate {
-    fn mutate(
-        &mut self,
-        ty: &DynSolType,
-        _value: DynSolValue,
-        rng: &mut dyn RngCore,
-    ) -> DynSolValue {
-        self.0.generate(ty, rng)
+    fn mutate(&mut self, ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
+        *value = self.0.generate(ty, rng);
+        true
     }
 }
 
@@ -76,11 +72,8 @@ fn user_composes_mutators() {
     let func = func();
     let mut current = RandomGenerator::default().generate_args(&func, &mut rng);
     for _ in 0..5 {
-        current = current
-            .into_iter()
-            .zip(&func.inputs)
-            .map(|(v, p)| mutator.mutate(&p.selector_type().parse().unwrap(), v, &mut rng))
-            .collect();
+        for (v, p) in current.iter_mut().zip(&func.inputs) {
+            assert!(mutator.mutate(&p.selector_type().parse().unwrap(), v, &mut rng));
+        }
     }
-    assert_eq!(current.len(), func.inputs.len());
 }
