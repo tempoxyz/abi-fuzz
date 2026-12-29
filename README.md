@@ -21,17 +21,19 @@ alloy-primitives = "1.5"
 
 ## Generate a call
 
-Use `Generator::generate_calldata` for fresh inputs. The result includes the
-four-byte selector. Keep one seeded `Runner` per worker for reproducible draws.
+A `Call` resolves a function's argument types once. Generate the arguments as one
+tuple of `Call::params` and encode them with the four-byte selector. Keep one
+seeded `Runner` per worker for reproducible draws.
 
 ```rust
-use abi_fuzz::{Generator, Runner, generators::RandomGenerator};
+use abi_fuzz::{Call, Generator, Runner, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
-let transfer = Function::parse("transfer(address,uint256)").unwrap();
+let transfer = Call::new((), Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 let mut rng = Runner::seeded([7; 32]);
-let input = RandomGenerator::default().generate_calldata(&transfer, &mut rng);
-assert_eq!(&input[..4], transfer.selector().as_slice());
+let args = RandomGenerator::default().generate(transfer.params(), &mut rng);
+let input = transfer.encode(&args).unwrap();
+assert_eq!(&input[..4], transfer.selector.as_slice());
 ```
 
 For many targets, build a `Catalog` once and use `matching` to look up candidate
@@ -40,26 +42,28 @@ functions. Resolve selector collisions against the call target in your harness.
 ## Reuse observed values
 
 Feed decoded values into a `TokenSet` under their exact ABI types.
-`AbiMutator` picks an argument and `SpliceMutator` replaces a randomly selected
-node with a value of the same type. A dictionary miss leaves it unchanged.
+Decode calldata into its argument tuple and mutate it with any `Mutator`.
+`SpliceMutator` replaces a randomly selected node, including the tuple itself,
+with a value of the same type. A dictionary miss leaves it unchanged.
 
 ```rust
-use abi_fuzz::{Runner, TokenSet, mutators::{AbiMutator, SpliceMutator}};
-use alloy_dyn_abi::{DynSolType, JsonAbiExt};
+use abi_fuzz::{Call, Mutator, Runner, TokenSet, mutators::SpliceMutator};
+use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_json_abi::Function;
 
-let close = Function::parse("close(uint64 id)").unwrap();
-let input = close.abi_encode_input(&[1u64.into()]).unwrap();
+let close = Call::new((), Function::parse("close(uint64 id)").unwrap()).unwrap();
+let input = close.encode(&DynSolValue::Tuple(vec![1u64.into()])).unwrap();
 let mut known = TokenSet::new(Some(256));
 assert!(known.insert(DynSolType::Uint(64), 7u64.into()));
 
-let mut rng = Runner::seeded([7; 32]);
-let mut mutator = AbiMutator::new(SpliceMutator::new(&known));
-let changed = mutator.mutate_calldata(&close, &input, &mut rng).unwrap();
-assert_eq!(changed.as_ref(), close.abi_encode_input(&[7u64.into()]).unwrap());
+let mut rng = Runner::seeded([1; 32]);
+let mut args = close.decode(&input).unwrap();
+assert!(SpliceMutator::new(&known).mutate(close.params(), &mut args, &mut rng));
+assert_eq!(args, DynSolValue::Tuple(vec![7u64.into()]));
 ```
 
-Use `RecursiveMutator` to perturb existing values without a dictionary. Its
+Use `RecursiveMutator` to perturb existing values without a dictionary. On an
+argument tuple it mutates one argument per call; call it again for more. Its
 hook can take over values of chosen types at any depth, such as nested addresses.
 For custom policies, see the [`Generator` example](src/lib.rs) and
 [token storage and mutation example](examples/tokens.rs).

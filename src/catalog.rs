@@ -1,7 +1,6 @@
-use crate::Generator;
-use alloy_dyn_abi::{DynSolType, DynSolValue, Result};
+use alloy_dyn_abi::{DynSolType, DynSolValue, Error, Result, Specifier};
 use alloy_json_abi::{Function, StateMutability};
-use rand::RngCore;
+use alloy_primitives::Bytes;
 use std::collections::HashMap;
 
 /// ABI functions grouped by selector, including collisions across interfaces.
@@ -26,23 +25,10 @@ impl<I> Catalog<I> {
         functions: impl IntoIterator<Item = (I, Function)>,
         writes_first: bool,
     ) -> Result<Self> {
-        let mut calls = Vec::new();
-        for (interface, function) in functions {
-            calls.push(Call {
-                interface,
-                selector: function.selector().0,
-                view: matches!(
-                    function.state_mutability,
-                    StateMutability::View | StateMutability::Pure
-                ),
-                types: function
-                    .inputs
-                    .iter()
-                    .map(|p| p.selector_type().parse())
-                    .collect::<Result<_>>()?,
-                function,
-            });
-        }
+        let mut calls = functions
+            .into_iter()
+            .map(|(interface, function)| Call::new(interface, function))
+            .collect::<Result<Vec<_>>>()?;
         if writes_first {
             calls.sort_by_key(|call| call.view);
         }
@@ -69,7 +55,7 @@ impl<I> Catalog<I> {
     }
 }
 
-/// One ABI function with its input types resolved for repeated generation.
+/// One ABI function with its argument types resolved once for repeated decoding and encoding.
 #[derive(Debug)]
 pub struct Call<I> {
     /// Caller-defined interface identity.
@@ -80,19 +66,101 @@ pub struct Call<I> {
     pub selector: [u8; 4],
     /// True for view and pure functions.
     pub view: bool,
-    types: Vec<DynSolType>,
+    params: DynSolType,
 }
 
 impl<I> Call<I> {
-    /// Generate one value per parameter in ABI order.
-    pub fn generate_args(
-        &self,
-        generator: &mut impl Generator,
-        rng: &mut dyn RngCore,
-    ) -> Vec<DynSolValue> {
-        self.types
-            .iter()
-            .map(|ty| generator.generate(ty, rng))
-            .collect()
+    /// Resolve the input types, keeping struct names. Returns an error for an invalid input type.
+    pub fn new(interface: I, function: Function) -> Result<Self> {
+        Ok(Self {
+            interface,
+            selector: function.selector().0,
+            view: matches!(
+                function.state_mutability,
+                StateMutability::View | StateMutability::Pure
+            ),
+            params: DynSolType::Tuple(
+                function
+                    .inputs
+                    .iter()
+                    .map(Specifier::<DynSolType>::resolve)
+                    .collect::<Result<_>>()?,
+            ),
+            function,
+        })
+    }
+
+    /// The arguments' type: a tuple of the input types in ABI order.
+    pub fn params(&self) -> &DynSolType {
+        &self.params
+    }
+
+    /// Decode the arguments after the selector, which is not checked, ignoring trailing bytes.
+    pub fn decode(&self, calldata: &[u8]) -> Result<DynSolValue> {
+        let args = calldata
+            .get(4..)
+            .ok_or(Error::SolTypes(alloy_sol_types::Error::Overrun))?;
+        self.params.abi_decode_sequence(args)
+    }
+
+    /// The selector followed by the ABI-encoded `args`.
+    /// Returns a type mismatch unless `args` match [`Self::params`].
+    pub fn encode(&self, args: &DynSolValue) -> Result<Bytes> {
+        let encoded = self
+            .params
+            .matches(args)
+            .then(|| args.abi_encode_sequence())
+            .flatten()
+            .ok_or_else(|| Error::TypeMismatch {
+                expected: self.params.sol_type_name().into_owned(),
+                actual: args.sol_type_name().unwrap_or_default().into_owned(),
+            })?;
+        Ok([self.selector.as_slice(), &encoded].concat().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Generator, Runner, generators::RandomGenerator};
+    use alloy_dyn_abi::JsonAbiExt;
+    use alloy_json_abi::InternalType;
+
+    #[test]
+    fn round_trips_struct_arguments() {
+        let mut function = Function::parse("f((uint64 id, bytes data) s, uint8 x)").unwrap();
+        function.inputs[0].internal_type = Some(InternalType::Struct {
+            contract: None,
+            ty: "S".into(),
+        });
+        let call = Call::new((), function).unwrap();
+        let args = RandomGenerator::default().generate(call.params(), &mut Runner::seeded([1; 32]));
+        assert!(
+            matches!(&args.as_tuple().unwrap()[0], DynSolValue::CustomStruct { name, .. } if name == "S")
+        );
+        let calldata = call.encode(&args).unwrap();
+        assert_eq!(
+            calldata,
+            call.function
+                .abi_encode_input(args.as_tuple().unwrap())
+                .unwrap()
+        );
+        assert_eq!(call.decode(&calldata), Ok(args));
+    }
+
+    #[test]
+    fn rejects_short_calldata_and_mismatched_args() {
+        let call = Call::new((), Function::parse("f(uint8)").unwrap()).unwrap();
+        assert_eq!(
+            call.decode(&[0; 3]),
+            Err(Error::SolTypes(alloy_sol_types::Error::Overrun))
+        );
+        assert_eq!(
+            call.encode(&DynSolValue::Tuple(vec![1u16.into()])),
+            Err(Error::TypeMismatch {
+                expected: "(uint8,)".into(),
+                actual: "(uint16,)".into(),
+            })
+        );
     }
 }
