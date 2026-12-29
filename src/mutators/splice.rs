@@ -1,11 +1,23 @@
-//! Typed subtree splice, as in LibAFL's [`NautilusSpliceMutator`](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
+//! Nautilus-style typed subtree splice mutator.
+//!
+//! Walks the input value tree, picks a uniformly random node, and replaces it
+//! with a same-typed subtree drawn from a [`Dictionary`]. When the dictionary
+//! has nothing to suggest at the chosen node (`sample(ty, rng)` returns
+//! `None`), the value is left untouched and `mutate` returns `false`.
+//!
+//! Mirrors LibAFL's `NautilusSpliceMutator`:
+//! [grammartec/mutator.rs#L143](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
+//!
+//! Unlike [`crate::mutators::RecursiveMutator`], this mutator does **not** invent new
+//! values out of thin air — it only splices in what the dictionary already
+//! knows. Compose the two together (e.g. via [`crate::mutators::ScheduledMutator`]) to
+//! get both "splice known good" and "perturb existing" behaviours.
 
 use crate::{Dictionary, Mutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
 /// Replaces a random node with a same-typed [`Dictionary`] value, or returns `false` on a miss.
-/// It never invents values, so pair it with a [`RecursiveMutator`](crate::mutators::RecursiveMutator).
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,

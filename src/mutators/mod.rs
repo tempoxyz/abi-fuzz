@@ -1,9 +1,17 @@
-//! Built-in [`Mutator`]s and building blocks for custom ones.
+//! Built-in [`Mutator`] implementations.
 //!
-//! - [`RecursiveMutator`] — type-driven mutation of a value tree, with a hook at every node.
-//! - [`SpliceMutator`] — replaces a node with a same-typed [`Dictionary`](crate::Dictionary) value.
-//! - [`ScheduledMutator`] — LibAFL-style composer applying random stages for random rounds.
-//! - Leaf mutations such as [`mutate_uint`], [`havoc`] byte ops and [`seq`] list edits.
+//! - [`RecursiveMutator`] — type-driven havoc on a [`DynSolValue`] tree, with
+//!   a hook that can take over at any node.
+//! - [`SpliceMutator`] — Nautilus-style typed subtree splice from a dictionary.
+//! - [`ScheduledMutator`] — LibAFL-style composer that picks N inner mutators
+//!   per call.
+//!
+//! All implementations are optional — bring your own by `impl Mutator for
+//! YourThing`. The leaf mutations ([`mutate_uint`], [`mutate_int`],
+//! [`mutate_address`], [`mutate_fixed_bytes`], [`mutate_function`],
+//! [`mutate_bytes`], [`mutate_string`]), the byte-level havoc primitives in
+//! [`havoc`] and the sequence-level operations in [`seq`] are reusable building
+//! blocks that any custom mutator can compose.
 
 use crate::Mutator;
 use alloy_dyn_abi::{DynSolType, DynSolValue};
