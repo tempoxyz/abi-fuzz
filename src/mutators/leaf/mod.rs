@@ -1,7 +1,4 @@
-//! Mutations of single ABI values that keep them valid for their type.
-//!
-//! Every function returns or writes a value that still
-//! [`conform`](crate::conforms)s to the type of its input.
+//! Mutations of single ABI values that keep them [`conform`](crate::conforms)ing to their type.
 
 use crate::mutators::havoc;
 use rand::{Rng, RngCore};

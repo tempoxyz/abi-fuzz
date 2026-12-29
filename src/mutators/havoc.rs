@@ -314,7 +314,12 @@ pub fn interesting_pow2(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
 /// Largest delta of [`arith`], AFL's `ARITH_MAX`.
 pub const ARITH_MAX: u8 = 35;
 
-/// Adds or subtracts `1..=ARITH_MAX` to one random byte without carry (AFL ARITH8).
+/// Apply a random small additive delta `δ ∈ {±1..=±ARITH_MAX}` to a random byte
+/// (AFL ARITH8 stage). Carries are *not* propagated — the mutation is local.
+///
+/// Subsumes the old single-step increment/decrement mutator: when the chosen
+/// delta is `±1` and the byte targeted is the least-significant one this is
+/// exactly an inc/dec.
 pub fn arith(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
     if bytes.is_empty() {
         return false;

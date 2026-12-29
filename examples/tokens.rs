@@ -105,7 +105,10 @@ impl Tokens for InMemoryTokens {
 // 2. Tokens → Dictionary adapter
 // ---------------------------------------------------------------------------
 
-/// Exposes any [`Tokens`] as a [`Dictionary`] for [`RandomGenerator::dict`] and [`SpliceMutator`].
+/// Adapter exposing any [`Tokens`] as an [`abi_fuzz::Dictionary`].
+///
+/// Used to plug a token container into [`RandomGenerator::dict`] (leaf bias)
+/// and [`SpliceMutator::new`] (subtree splice).
 pub struct TokensDict<T: Tokens>(pub T);
 
 impl<T: Tokens> Dictionary for TokensDict<T> {
@@ -118,7 +121,15 @@ impl<T: Tokens> Dictionary for TokensDict<T> {
 // 3a. TokenReplace — pick a leaf node, swap with a same-typed token
 // ---------------------------------------------------------------------------
 
-/// Replaces a random leaf with a same-typed token, or returns `false` on a dictionary miss.
+/// Replace a uniformly random *leaf* node in the input value with a same-typed
+/// token from the dictionary.
+///
+/// Differs from [`SpliceMutator`] in two ways:
+/// * Only **leaves** are eligible (not inner tuple/array/struct nodes), so
+///   the replacement is always a verbatim token rather than a synthesized
+///   subtree.
+/// * Leaves the input untouched and returns `false` when the dictionary has
+///   nothing for the chosen leaf's type.
 pub struct TokenReplace<D: Dictionary> {
     dict: D,
 }
@@ -152,8 +163,14 @@ impl<D: Dictionary> Mutator for TokenReplace<D> {
 // 3b. TokenInsert — pick a list-shaped node, insert a same-typed token element
 // ---------------------------------------------------------------------------
 
-/// Inserts a token into a random array (typed like its first element), `bytes` or ASCII string,
-/// or returns `false` for an empty array or a dictionary miss.
+/// Insert a token element into a uniformly random `Array` / `Bytes` / `String`
+/// node in the input value.
+///
+/// * For `Array`, the inserted value matches the type of the array's first
+///   element. An empty array or a dictionary miss leaves the input untouched
+///   and returns `false`.
+/// * For `Bytes` / `String`, the inserted byte comes from a `bytes1` token, or
+///   is random when there is none. Strings only get ASCII characters.
 pub struct TokenInsert<D: Dictionary> {
     dict: D,
 }

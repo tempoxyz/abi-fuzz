@@ -35,8 +35,14 @@ pub use leaf::{
 pub use recursive::{DEFAULT_MAX_DYN_LEN, NoHook, RecursiveMutator};
 pub use splice::SpliceMutator;
 
-/// Applies a random number of rounds in `rounds`, each with a random stage, like LibAFL's
-/// `StdScheduledMutator`. Returns whether any stage wrote.
+/// Composite mutator: apply a uniformly random number of rounds, in `rounds`,
+/// each with a uniformly random stage.
+///
+/// [`Mutator::mutate`] returns `true` if any applied stage did.
+///
+/// LibAFL's `StdScheduledMutator` in 30 lines. Build your own scheduler by
+/// implementing [`Mutator`] directly if you want weighted picks, MOpt-style
+/// learning, etc.
 pub struct ScheduledMutator {
     /// Inner mutators (boxed so different concrete types can be mixed).
     pub stages: Vec<Box<dyn Mutator>>,

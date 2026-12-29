@@ -17,7 +17,8 @@ use crate::{Dictionary, Mutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
-/// Replaces a random node with a same-typed [`Dictionary`] value, or returns `false` on a miss.
+/// Splice a same-typed subtree from a [`Dictionary`] into a uniformly random
+/// node of the input tree, leaving the value untouched on a dictionary miss.
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,
