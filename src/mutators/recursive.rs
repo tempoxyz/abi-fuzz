@@ -12,11 +12,8 @@ use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore, seq::IteratorRandom};
 use std::convert::Infallible;
 
-/// Default cap on `Array` growth — matches foundry's historical `MAX_ARRAY_LEN`.
-pub const DEFAULT_MAX_ARRAY_LEN: usize = 256;
-
-/// Default cap on `bytes` and `string` growth.
-pub const DEFAULT_MAX_BYTES_LEN: usize = 256;
+/// Default [`RecursiveMutator::max_dyn_len`], foundry's historical `MAX_ARRAY_LEN`.
+pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
 /// One in this many leaf visits regenerates the leaf, close to foundry's one in
 /// seven numeric mutations.
@@ -30,14 +27,14 @@ const REGENERATE_ONE_IN: u32 = 8;
 ///
 /// - A tuple, struct or fixed array passes the mutation to one random child, and
 ///   returns `false` if it has none.
-/// - An empty dynamic array grows by one fresh element unless `max_array_len` is
+/// - An empty dynamic array grows by one fresh element unless `max_dyn_len` is
 ///   zero. Otherwise the array takes one weighted list edit, which may mutate one
-///   element, and is cut to `max_array_len` if the edit applied.
+///   element, and is cut to `max_dyn_len` if the edit applied.
 /// - A leaf is replaced with a fresh value from `generator` one time in eight,
 ///   which lets a dictionary-biased generator inject known values at any depth.
 ///   Otherwise a `bool` flips and other leaves take the matching leaf mutation,
 ///   such as [`mutate_uint`](crate::mutators::mutate_uint), with `bytes` and
-///   `string` capped at `max_bytes_len`.
+///   `string` capped at `max_dyn_len`.
 /// - A value whose shape does not match its type is replaced with a fresh value
 ///   from `generator`.
 #[derive(Debug)]
@@ -46,20 +43,17 @@ pub struct RecursiveMutator<G, H = NoHook> {
     pub generator: G,
     /// Tried first at every node the mutation visits.
     pub hook: H,
-    /// Maximum length after mutating a dynamic array.
-    pub max_array_len: usize,
-    /// Maximum length a `bytes` or `string` value grows to.
-    pub max_bytes_len: usize,
+    /// Length that mutation never grows a dynamic array, `bytes` or `string` past.
+    pub max_dyn_len: usize,
 }
 
 impl<G, H> RecursiveMutator<G, H> {
-    /// New mutator with the given generator and hook and the default length caps.
+    /// New mutator with the given generator and hook and the default length cap.
     pub fn new(generator: G, hook: H) -> Self {
         Self {
             generator,
             hook,
-            max_array_len: DEFAULT_MAX_ARRAY_LEN,
-            max_bytes_len: DEFAULT_MAX_BYTES_LEN,
+            max_dyn_len: DEFAULT_MAX_DYN_LEN,
         }
     }
 }
@@ -71,7 +65,7 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
         }
         match (ty, &mut *value) {
             (DynSolType::Array(elem_ty), DynSolValue::Array(values)) => {
-                if values.is_empty() && self.max_array_len > 0 {
+                if values.is_empty() && self.max_dyn_len > 0 {
                     values.push(self.generator.generate(elem_ty, rng));
                     return true;
                 }
@@ -82,7 +76,7 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
                 };
                 let Ok(edit) = ListMutator::default().mutate_sequence(values, &mut ctx);
                 if edit.is_some() {
-                    values.truncate(self.max_array_len);
+                    values.truncate(self.max_dyn_len);
                 }
                 return edit.is_some();
             }
@@ -124,10 +118,10 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
                 *function = mutate_function(*function, rng);
             }
             (DynSolType::Bytes, DynSolValue::Bytes(bytes)) => {
-                return mutate_bytes(bytes, self.max_bytes_len, rng);
+                return mutate_bytes(bytes, self.max_dyn_len, rng);
             }
             (DynSolType::String, DynSolValue::String(string)) => {
-                return mutate_string(string, self.max_bytes_len, rng);
+                return mutate_string(string, self.max_dyn_len, rng);
             }
             // The shape of `value` does not match `ty`.
             _ => *value = self.generator.generate(ty, rng),
@@ -205,14 +199,14 @@ mod tests {
     #[test_case("bytes", true)]
     #[test_case("string", true)]
     fn mutations_conform_change_and_report_writes(ty: &str, always_writes: bool) {
-        const MAX_BYTES_LEN: usize = 8;
+        const MAX_DYN_LEN: usize = 8;
         let mut rng = StdRng::seed_from_u64(0);
         let generator = RandomGenerator {
-            max_bytes_len: MAX_BYTES_LEN,
+            max_bytes_len: MAX_DYN_LEN,
             ..RandomGenerator::default()
         };
         let mut mutator = RecursiveMutator {
-            max_bytes_len: MAX_BYTES_LEN,
+            max_dyn_len: MAX_DYN_LEN,
             ..RecursiveMutator::new(generator, NoHook)
         };
         let ty: DynSolType = ty.parse().unwrap();
@@ -225,7 +219,7 @@ mod tests {
             assert!(
                 value
                     .as_bytes()
-                    .is_none_or(|bytes| bytes.len() <= MAX_BYTES_LEN)
+                    .is_none_or(|bytes| bytes.len() <= MAX_DYN_LEN)
             );
             assert!(
                 wrote || (!always_writes && value == before),
@@ -315,14 +309,10 @@ mod tests {
     #[test_case("bytes2", DynSolValue::FixedBytes(B256::ZERO, 3), 1 => true; "bytes width")]
     #[test_case("bool[2]", DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]), 1 => true; "fixed array length")]
     #[test_case("(bool,bool)", DynSolValue::Tuple(vec![DynSolValue::Bool(true)]), 1 => true; "tuple arity")]
-    fn empty_values_and_shape_mismatches(
-        ty: &str,
-        value: DynSolValue,
-        max_array_len: usize,
-    ) -> bool {
+    fn empty_values_and_shape_mismatches(ty: &str, value: DynSolValue, max_dyn_len: usize) -> bool {
         let ty: DynSolType = ty.parse().unwrap();
         let mut mutator = RecursiveMutator {
-            max_array_len,
+            max_dyn_len,
             ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
         };
         let mut mutated = value.clone();
@@ -336,7 +326,7 @@ mod tests {
     fn arrays_over_the_cap_are_cut_only_when_an_edit_applies() {
         let mut rng = StdRng::seed_from_u64(3);
         let mut mutator = RecursiveMutator {
-            max_array_len: 1,
+            max_dyn_len: 1,
             ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
         };
         // A `()` element never mutates, so picking one applies no edit.

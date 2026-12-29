@@ -32,7 +32,7 @@ pub use leaf::{
     mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int, mutate_string,
     mutate_uint,
 };
-pub use recursive::{DEFAULT_MAX_ARRAY_LEN, DEFAULT_MAX_BYTES_LEN, NoHook, RecursiveMutator};
+pub use recursive::{DEFAULT_MAX_DYN_LEN, NoHook, RecursiveMutator};
 pub use splice::SpliceMutator;
 
 /// Composite mutator: apply a uniformly random number of rounds, in `rounds`,
