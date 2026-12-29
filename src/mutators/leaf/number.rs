@@ -10,7 +10,7 @@ const THREE_SIGMA_MULTIPLIERS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 
 /// Returns a `uint<bits>` different from `value`.
 ///
-/// The mutation is ±1 or ±1..=35 wrapping within the type, a bit flip, an
+/// The mutation is ±1 or ±1..=[`ARITH_MAX`] wrapping within the type, a bit flip, an
 /// interesting value over the low 1, 2 or 4 bytes, Gaussian scaling saturating
 /// at the bounds, a boundary value (0, 1, max, max - 1, 2^k and 2^k ± 1), or a
 /// one-bit shift.
