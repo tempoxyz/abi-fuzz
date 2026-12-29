@@ -122,6 +122,8 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
     use test_case::test_case;
 
+    const DRAWS: usize = 2_000;
+
     #[test_case(0)]
     #[test_case(1)]
     #[test_case(2)]
@@ -130,7 +132,7 @@ mod tests {
     #[test_case(96)]
     fn strings_stay_within_max_len_bytes(max_len: usize) {
         let mut rng = StdRng::seed_from_u64(0);
-        for _ in 0..2_000 {
+        for _ in 0..DRAWS {
             assert!(sample_string(max_len, &mut rng).len() <= max_len);
         }
     }
@@ -138,7 +140,7 @@ mod tests {
     #[test]
     fn strings_reach_every_utf8_width() {
         let mut rng = StdRng::seed_from_u64(0);
-        let all: String = (0..2_000).map(|_| sample_string(96, &mut rng)).collect();
+        let all: String = (0..DRAWS).map(|_| sample_string(96, &mut rng)).collect();
         for width in 1..=4 {
             assert!(all.chars().any(|c| c.len_utf8() == width), "{width}");
         }

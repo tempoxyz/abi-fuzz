@@ -191,7 +191,7 @@ pub struct Constraints {
     pub max: Option<DynSolValue>,
     /// Numeric range bias.
     pub weighted: Weighted,
-    /// Maximum generated length: items for arrays, UTF-8 bytes for `bytes` and `string`.
+    /// Maximum generated length: items for arrays, bytes for `bytes` and `string`.
     pub max_len: Option<usize>,
     /// Values that must not be generated.
     pub excluded: Vec<DynSolValue>,

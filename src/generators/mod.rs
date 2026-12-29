@@ -48,7 +48,7 @@ const REPEAT_ARRAY_VALUE_CHANCE_DENOMINATOR: u32 = 100;
 pub struct RandomGenerator<D: Dictionary = NoDict> {
     /// Maximum length for dynamic arrays.
     pub max_array_len: usize,
-    /// Maximum length for `bytes` and `string`.
+    /// Maximum length in bytes for `bytes` and `string`.
     pub max_bytes_len: usize,
     /// Distribution to use for `int<bits>` values.
     pub int: IntDistribution,
