@@ -8,7 +8,7 @@ use alloy_primitives::U256;
 use rand::RngCore;
 
 #[test]
-fn edits_preserve_origins_and_seeded_draws() {
+fn edits_preserve_origins_and_skip_without_drawing() {
     let mut rng = Runner::seeded([17; 32]);
     let mut reference = Runner::seeded([17; 32]);
     assert_eq!(ListEdit::repeat(1, 0..0, &mut rng), None);

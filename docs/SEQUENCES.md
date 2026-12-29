@@ -83,8 +83,9 @@ assert_eq!(calls.len(), 1);
 - Prefix and suffix edits request one batch per original slot. Use `[T; 1]`
   for single items. Empty batches and batches above `max_batch_len()` skip the
   whole edit. The default is unlimited. Bound allocations in `fresh`.
-- Skips return `false` or `None`, including zero repeats and interleaves
-  without a donor. Use `SeqEdit::Structural(edit)` for [ID repair](../examples/dependencies.rs).
+- Skips return `false` or `None`, including zero repeats, interleaves without
+  a donor and edits that reproduce the input by position. Use
+  `SeqEdit::Structural(edit)` for [ID repair](../examples/dependencies.rs).
 - Generation and lookup failures preserve input values. RNG draws and worker
   state persist. `mutate_item` must leave the item unchanged on `false` or error.
 - Missing or empty donors make splice reuse the input. Preserve any preselected

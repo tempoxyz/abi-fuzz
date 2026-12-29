@@ -156,8 +156,8 @@ pub const DEFAULT_LIST_MUTATION_WEIGHTS: &[(ListMutation, u32)] = &[
 
 /// Configured list mutator. [`SeqMutator::mutate_sequence`] uses the input
 /// as its own donor. Use [`Corpus`] to borrow a second sequence.
-/// Both return the applied [`SeqEdit`], or `None` if no edit applies, such as zero
-/// copies or an interleave without a donor.
+/// Both return the applied [`SeqEdit`], or `None` if no edit applies or the edit reproduces
+/// the input by position. Equal-valued items can still yield an identical list.
 #[derive(Debug, Clone)]
 pub struct ListMutator<'a> {
     /// Weighted actions to choose from.
@@ -181,12 +181,6 @@ impl<'a> ListMutator<'a> {
         }
     }
 
-    /// Override the number of extra copies inserted by [`ListMutation::Repeat`].
-    pub fn with_repeat_count(mut self, repeat_count: Range<usize>) -> Self {
-        self.repeat_count = repeat_count;
-        self
-    }
-
     fn sample(&self, op: ListMutation, len: usize, rng: &mut dyn RngCore) -> Option<SeqEdit> {
         if len == 0 {
             return None;
@@ -204,13 +198,6 @@ impl<'a> ListMutator<'a> {
             }
         })
     }
-}
-
-/// Draw a nonempty range inside `0..len`. `len` must be nonzero.
-fn random_range(len: usize, rng: &mut dyn RngCore) -> Range<usize> {
-    let start = rng.random_range(0..len);
-    let end = rng.random_range(start + 1..=len);
-    start..end
 }
 
 /// Pick one item by weight. Returns `None` if `weighted` is empty or the

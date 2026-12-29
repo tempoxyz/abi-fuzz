@@ -1,5 +1,6 @@
-use super::{ListMutator, SeqEdit, random_range, weighted_pick};
+use super::{ListMutator, SeqEdit, weighted_pick};
 use rand::{Rng, RngCore};
+use std::ops::Range;
 
 /// Lends a second sequence to a mutation strategy.
 pub trait DonorPool<T> {
@@ -146,16 +147,28 @@ impl ListMutator<'_> {
                 let mut rng = ctx.rng();
                 let donor = pick(&mut rng)?.filter(|d| !d.is_empty());
                 if edit == SeqEdit::Splice {
-                    let donor = donor.unwrap_or(input);
-                    let head = random_range(input.len(), &mut rng);
-                    let tail = random_range(donor.len(), &mut rng);
-                    *input = [&input[head], &donor[tail]].concat();
+                    let len = input.len();
+                    let head = random_range(len, &mut rng);
+                    let tail = random_range(donor.map_or(len, <[_]>::len), &mut rng);
+                    if donor.is_none()
+                        && head.len() + tail.len() == len
+                        && (head.is_empty() || head.start == 0)
+                        && (tail.is_empty() || tail.start == head.len())
+                    {
+                        return Ok(None);
+                    }
+                    *input = [&input[head], &donor.unwrap_or(input)[tail]].concat();
                 } else if let Some(donor) = donor {
+                    let mut changed = donor.len() < input.len();
                     input.truncate(donor.len());
                     for (item, other) in input.iter_mut().zip(donor) {
                         if !rng.random::<bool>() {
                             item.clone_from(other);
+                            changed = true;
                         }
+                    }
+                    if !changed {
+                        return Ok(None);
                     }
                 } else {
                     return Ok(None);
@@ -188,4 +201,11 @@ impl ListMutator<'_> {
         }
         Ok(Some(edit))
     }
+}
+
+/// Draw a possibly empty range inside `0..len` that can end at `len`. `len` must be nonzero.
+fn random_range(len: usize, rng: &mut dyn RngCore) -> Range<usize> {
+    let start = rng.random_range(0..len);
+    let end = rng.random_range(start..=len);
+    start..end
 }
