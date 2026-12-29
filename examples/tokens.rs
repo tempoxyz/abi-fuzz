@@ -22,7 +22,7 @@ use abi_fuzz::{
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, B256, I256, U256};
-use rand::{Rng, RngCore, SeedableRng};
+use rand::{Rng, RngCore, SeedableRng, seq::IndexedRandom};
 use rand_chacha::ChaCha12Rng;
 use std::{collections::HashMap, sync::Arc};
 
@@ -142,10 +142,9 @@ impl<D: Dictionary> Mutator for TokenReplace<D> {
     fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut leaves = Vec::new();
         collect_leaf_paths(value, &mut Vec::new(), &mut leaves);
-        if leaves.is_empty() {
+        let Some(path) = leaves.choose(rng) else {
             return false;
-        }
-        let path = &leaves[rng.random_range(0..leaves.len())];
+        };
         let leaf = node_at_mut(value, path).expect("leaf path resolves");
         let leaf_ty = leaf.as_type().expect("leaves have a type");
         let Some(replacement) = self.dict.sample(&leaf_ty, rng) else {
@@ -183,12 +182,45 @@ impl<D: Dictionary> Mutator for TokenInsert<D> {
     fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut sites = Vec::new();
         collect_insertable_paths(value, &mut Vec::new(), &mut sites);
-        if sites.is_empty() {
+        let Some(path) = sites.choose(rng) else {
             return false;
+        };
+        let byte_token = |rng: &mut dyn RngCore| {
+            self.dict
+                .sample(&DynSolType::FixedBytes(1), rng)
+                .and_then(|token| token.as_fixed_bytes().map(|(bytes, _)| bytes[0]))
+        };
+        match node_at_mut(value, path).expect("insertable path resolves") {
+            DynSolValue::Array(cs) => {
+                let Some(elem) = cs
+                    .first()
+                    .and_then(DynSolValue::as_type)
+                    .and_then(|elem_ty| self.dict.sample(&elem_ty, rng))
+                else {
+                    return false;
+                };
+                cs.insert(rng.random_range(0..=cs.len()), elem);
+            }
+            DynSolValue::Bytes(bs) => {
+                let byte = byte_token(rng).unwrap_or_else(|| rng.random());
+                bs.insert(rng.random_range(0..=bs.len()), byte);
+            }
+            DynSolValue::String(s) => {
+                // ASCII-only insertion to keep round-trips deterministic.
+                let byte = byte_token(rng)
+                    .map(|b| if b.is_ascii() { b as char } else { 'a' })
+                    .unwrap_or((b'a' + (rng.next_u32() & 0x1f) as u8) as char);
+                let bytes = s.as_bytes();
+                let pos = if bytes.is_empty() {
+                    0
+                } else {
+                    rng.random_range(0..=bytes.len())
+                };
+                s.insert(pos, byte);
+            }
+            _ => return false,
         }
-        let path = &sites[rng.random_range(0..sites.len())];
-        let site = node_at_mut(value, path).expect("insertable path resolves");
-        insert_into_node(site, &self.dict, rng)
+        true
     }
 }
 
@@ -373,59 +405,6 @@ fn node_at_mut<'a>(mut v: &'a mut DynSolValue, path: &[usize]) -> Option<&'a mut
         };
     }
     Some(v)
-}
-
-fn insert_into_node<D: Dictionary>(v: &mut DynSolValue, dict: &D, rng: &mut dyn RngCore) -> bool {
-    match v {
-        DynSolValue::Array(cs) => {
-            let Some(elem) = cs
-                .first()
-                .and_then(|c| c.as_type())
-                .and_then(|elem_ty| dict.sample(&elem_ty, rng))
-            else {
-                return false;
-            };
-            let pos = rng.random_range(0..=cs.len());
-            cs.insert(pos, elem);
-            true
-        }
-        DynSolValue::Bytes(bs) => {
-            let byte = dict
-                .sample(&DynSolType::FixedBytes(1), rng)
-                .and_then(|v| match v {
-                    DynSolValue::FixedBytes(w, _) => Some(w[0]),
-                    _ => None,
-                })
-                .unwrap_or_else(|| (rng.next_u32() & 0xff) as u8);
-            let pos = if bs.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=bs.len())
-            };
-            bs.insert(pos, byte);
-            true
-        }
-        DynSolValue::String(s) => {
-            // ASCII-only insertion to keep round-trips deterministic.
-            let byte = dict
-                .sample(&DynSolType::FixedBytes(1), rng)
-                .and_then(|v| match v {
-                    DynSolValue::FixedBytes(w, _) => Some(w[0]),
-                    _ => None,
-                })
-                .map(|b| if b.is_ascii() { b as char } else { 'a' })
-                .unwrap_or((b'a' + (rng.next_u32() & 0x1f) as u8) as char);
-            let bytes = s.as_bytes();
-            let pos = if bytes.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=bytes.len())
-            };
-            s.insert(pos, byte);
-            true
-        }
-        _ => false,
-    }
 }
 
 // ---------------------------------------------------------------------------

@@ -108,31 +108,24 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
                     .choose(rng)
                     .is_some_and(|(value, ty)| self.mutate(ty, value, rng));
             }
-            // Arms that do not return fall through to regeneration.
-            _ if rng.random_ratio(1, REGENERATE_ONE_IN) => {}
-            (DynSolType::Bool, DynSolValue::Bool(b)) => {
-                *b = !*b;
-                return true;
+            _ if rng.random_ratio(1, REGENERATE_ONE_IN) => {
+                *value = self.generator.generate(ty, rng);
             }
+            (DynSolType::Bool, DynSolValue::Bool(b)) => *b = !*b,
             (DynSolType::Uint(bits), DynSolValue::Uint(uint, size)) if size == bits => {
                 *uint = mutate_uint(*uint, *bits, rng);
-                return true;
             }
             (DynSolType::Int(bits), DynSolValue::Int(int, size)) if size == bits => {
                 *int = mutate_int(*int, *bits, rng);
-                return true;
             }
             (DynSolType::Address, DynSolValue::Address(address)) => {
                 *address = mutate_address(*address, rng);
-                return true;
             }
             (DynSolType::FixedBytes(len), DynSolValue::FixedBytes(word, size)) if size == len => {
                 *word = mutate_fixed_bytes(*word, *len, rng);
-                return true;
             }
             (DynSolType::Function, DynSolValue::Function(function)) => {
                 *function = mutate_function(*function, rng);
-                return true;
             }
             (DynSolType::Bytes, DynSolValue::Bytes(bytes)) => {
                 return mutate_bytes(bytes, self.max_bytes_len, rng);
@@ -141,9 +134,8 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
                 return mutate_string(string, self.max_bytes_len, rng);
             }
             // The shape of `value` does not match `ty`.
-            _ => {}
+            _ => *value = self.generator.generate(ty, rng),
         }
-        *value = self.generator.generate(ty, rng);
         true
     }
 }
