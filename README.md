@@ -29,11 +29,11 @@ its type as one tuple and encode it with the four-byte selector. Keep one seeded
 use abi_fuzz::{Call, Runner, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
-let transfer = Call::new((), Function::parse("transfer(address,uint256)").unwrap()).unwrap();
+let transfer = Call::try_from(Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 let mut rng = Runner::seeded([7; 32]);
 let args = transfer.generate_args(&mut RandomGenerator::default(), &mut rng);
 let input = transfer.encode(&args).unwrap();
-assert_eq!(input[..4], transfer.selector());
+assert_eq!(input[..4], transfer.selector);
 ```
 
 For many targets, build a `Catalog` once and use `matching` to look up candidate
@@ -51,7 +51,7 @@ use abi_fuzz::{Call, Runner, TokenSet, mutators::SpliceMutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_json_abi::Function;
 
-let close = Call::new((), Function::parse("close(uint64 id)").unwrap()).unwrap();
+let close = Call::try_from(Function::parse("close(uint64 id)").unwrap()).unwrap();
 let input = close.encode(&DynSolValue::Tuple(vec![1u64.into()])).unwrap();
 let mut known = TokenSet::new(Some(256));
 assert!(known.insert(DynSolType::Uint(64), 7u64.into()));

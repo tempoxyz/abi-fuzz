@@ -26,7 +26,7 @@
 //! use abi_fuzz::{Call, generators::RandomGenerator};
 //! use alloy_json_abi::Function;
 //!
-//! let call = Call::new((), Function::parse("transfer(address,uint256)").unwrap()).unwrap();
+//! let call = Call::try_from(Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 //! let mut rng = abi_fuzz::Runner::random();
 //! let args = call.generate_args(&mut RandomGenerator::default(), &mut rng);
 //! let calldata = call.encode(&args).unwrap();

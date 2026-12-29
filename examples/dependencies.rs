@@ -17,8 +17,8 @@ fn binding(param: &Param) -> Option<(&str, &str)> {
 }
 
 fn main() -> Result<()> {
-    let open = Call::new((), Function::parse("open() returns (uint64 id)")?)?;
-    let close = Call::new((), Function::parse("close(uint64 id, uint64 amount)")?)?;
+    let open = Call::try_from(Function::parse("open() returns (uint64 id)")?)?;
+    let close = Call::try_from(Function::parse("close(uint64 id, uint64 amount)")?)?;
     let mut calls: Vec<(&Call<()>, Bytes)> = vec![
         (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
         (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
@@ -32,7 +32,7 @@ fn main() -> Result<()> {
     let mut original = Contract::default();
     let mut saved = Vec::with_capacity(calls.len());
     for (call, input) in &calls {
-        saved.push(original.execute(call.function(), input)?);
+        saved.push(original.execute(&call.function, input)?);
     }
     assert_eq!(original.closed, Some((U256::from(2), U256::from(2))));
 
@@ -96,7 +96,7 @@ impl Contract {
         let mut ids = IdRemap::default();
         let mut outputs = Vec::with_capacity(candidate.len());
         for (site, (call, input)) in sites.zip(candidate) {
-            let func = call.function();
+            let func = &call.function;
             if let Some(repaired) = ids.rewrite(site, call, input, func.inputs.iter().map(binding))
             {
                 *input = repaired;

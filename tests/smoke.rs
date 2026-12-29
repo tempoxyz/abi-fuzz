@@ -24,7 +24,7 @@ fn baseline_random() {
     let mut rng = StdRng::seed_from_u64(0);
     let call = call();
     let cd = call.encode(&call.generate_args(&mut RandomGenerator::default(), &mut rng));
-    assert_eq!(cd.unwrap()[..4], call.selector());
+    assert_eq!(cd.unwrap()[..4], call.selector);
 }
 
 // ── User-defined: a uint generator biased toward 0 / U256::MAX boundaries ─────

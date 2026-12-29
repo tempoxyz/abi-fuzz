@@ -60,11 +60,24 @@ impl<I> Catalog<I> {
 /// One ABI function with its argument types resolved once for repeated decoding and encoding.
 #[derive(Debug)]
 pub struct Call<I> {
-    interface: I,
-    function: Function,
-    selector: [u8; 4],
-    view: bool,
+    /// Caller-defined interface identity.
+    pub interface: I,
+    /// ABI including parameter names and return types.
+    pub function: Function,
+    /// Four-byte function selector, not necessarily unique.
+    pub selector: [u8; 4],
+    /// True for view and pure functions.
+    pub view: bool,
     params: DynSolType,
+}
+
+/// A [`Call`] without an interface identity.
+impl TryFrom<Function> for Call<()> {
+    type Error = Error;
+
+    fn try_from(function: Function) -> Result<Self> {
+        Self::new((), function)
+    }
 }
 
 impl<I> Call<I> {
@@ -88,27 +101,7 @@ impl<I> Call<I> {
         })
     }
 
-    /// Caller-defined interface identity.
-    pub fn interface(&self) -> &I {
-        &self.interface
-    }
-
-    /// ABI including parameter names and return types.
-    pub fn function(&self) -> &Function {
-        &self.function
-    }
-
-    /// Four-byte function selector, not necessarily unique.
-    pub fn selector(&self) -> [u8; 4] {
-        self.selector
-    }
-
-    /// True for view and pure functions.
-    pub fn view(&self) -> bool {
-        self.view
-    }
-
-    /// The arguments' type: a tuple of the input types in ABI order.
+    /// The arguments' type: a tuple of the input types in ABI order, resolved from `function` once.
     pub fn params(&self) -> &DynSolType {
         &self.params
     }
@@ -190,7 +183,7 @@ mod tests {
     #[test]
     fn round_trips_struct_arguments() {
         let function = Function::parse("f((uint64 id, bytes data) s, uint8 x)").unwrap();
-        let call = Call::new((), function).unwrap();
+        let call = Call::try_from(function).unwrap();
         let args = call.generate_args(
             &mut RandomGenerator::default(),
             &mut Runner::seeded([1; 32]),
@@ -207,7 +200,7 @@ mod tests {
 
     #[test]
     fn decode_checks_selector_and_conformance_and_ignores_trailing_bytes() {
-        let call = Call::new((), Function::parse("f(uint8)").unwrap()).unwrap();
+        let call = Call::try_from(Function::parse("f(uint8)").unwrap()).unwrap();
         let args = DynSolValue::Tuple(vec![1u8.into()]);
         let mut calldata = call.encode(&args).unwrap().to_vec();
         let mismatch = |actual: &[u8]| Error::SelectorMismatch {
@@ -231,7 +224,7 @@ mod tests {
 
     #[test]
     fn mutate_arg_is_false_without_arguments() {
-        let call = Call::new((), Function::parse("f()").unwrap()).unwrap();
+        let call = Call::try_from(Function::parse("f()").unwrap()).unwrap();
         let mut mutator = RecursiveMutator::new(RandomGenerator::default(), NoHook);
         let mut args = DynSolValue::Tuple(vec![]);
         assert!(!call.mutate_arg(&mut mutator, &mut args, &mut Runner::seeded([1; 32])));
@@ -239,7 +232,7 @@ mod tests {
 
     #[test]
     fn encode_rejects_nonconforming_args() {
-        let call = Call::new((), Function::parse("f(uint8)").unwrap()).unwrap();
+        let call = Call::try_from(Function::parse("f(uint8)").unwrap()).unwrap();
         let mismatch = |actual: &str| {
             Err(Error::TypeMismatch {
                 expected: "(uint8,)".into(),

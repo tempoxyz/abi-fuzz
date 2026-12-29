@@ -97,7 +97,7 @@ fn rewrites_only_bound_arguments_in_both_orders_without_cascading() {
     ids.record(2, "a", one, Some(two));
     ids.record(0, "a", two, Some(one));
     ids.record(1, "a", U256::from(3), Some(U256::from(256)));
-    let call = Call::new((), f.clone()).unwrap();
+    let call = Call::try_from(f.clone()).unwrap();
     let rewrite = |site| {
         ids.rewrite(
             site,
@@ -115,7 +115,7 @@ fn rewrites_only_bound_arguments_in_both_orders_without_cascading() {
 fn repeat_replaces_or_clears_the_previous_binding() {
     let f = Function::parse("close(uint64)").unwrap();
     let input = |id: u64| f.abi_encode_input(&[id.into()]).unwrap();
-    let call = Call::new((), f.clone()).unwrap();
+    let call = Call::try_from(f.clone()).unwrap();
     let mut ids = IdRemap::default();
     let old = U256::from(1);
     ids.record(0, (), old, Some(U256::from(2)));
@@ -138,7 +138,7 @@ fn preserves_malformed_or_unrelated_calldata() {
     let mut ids = IdRemap::default();
     ids.record(0, (), U256::from(1), Some(U256::from(2)));
     ids.record(0, (), U256::from(257), Some(U256::from(2)));
-    let call = Call::new((), f.clone()).unwrap();
+    let call = Call::try_from(f.clone()).unwrap();
     let rewrite = |bytes: &[u8]| ids.rewrite(1, &call, bytes, [Some(())]);
     let mut input = f.abi_encode_input(&[1u8.into()]).unwrap();
     assert_eq!(rewrite(&input[..3]), None);
