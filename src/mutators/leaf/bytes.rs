@@ -4,7 +4,7 @@ use crate::mutators::havoc;
 use alloy_dyn_abi::Word;
 use alloy_primitives::{Address, Function, U160};
 use rand::{Rng, RngCore, seq::IteratorRandom};
-use std::{iter, ops::Range};
+use std::{iter, mem, ops::Range};
 
 /// Characters that commonly break string handling: control, whitespace and
 /// escape characters, multi-byte encodings, the replacement character, and
@@ -45,17 +45,15 @@ pub fn mutate_address(value: Address, rng: &mut dyn RngCore) -> Address {
 /// `len` bytes.
 ///
 /// `word` must be zero past its first `len` bytes, and `len` must be in `1..=32`.
-pub fn mutate_fixed_bytes(word: Word, len: usize, rng: &mut dyn RngCore) -> Word {
-    let mut mutated = word;
-    mutate_fixed(&mut mutated[..len], rng);
-    mutated
+pub fn mutate_fixed_bytes(mut word: Word, len: usize, rng: &mut dyn RngCore) -> Word {
+    mutate_fixed(&mut word[..len], rng);
+    word
 }
 
 /// Returns a `function` (address and selector) different from `value`.
-pub fn mutate_function(value: Function, rng: &mut dyn RngCore) -> Function {
-    let mut mutated = value;
-    mutate_fixed(mutated.as_mut_slice(), rng);
-    mutated
+pub fn mutate_function(mut value: Function, rng: &mut dyn RngCore) -> Function {
+    mutate_fixed(value.as_mut_slice(), rng);
+    value
 }
 
 /// Mutates `bytes` in place, never growing it past `max_len`.
@@ -85,16 +83,15 @@ pub fn mutate_bytes(bytes: &mut Vec<u8>, max_len: usize, rng: &mut dyn RngCore) 
         1 => bytes.resize((len + 1).next_multiple_of(32).min(max_len), 0),
         // Insert a copy of a range.
         2 => {
-            let range = sample_range(len, room, rng);
-            let count = range.len();
             let at = rng.random_range(0..=len);
-            bytes.extend_from_within(range);
-            bytes[at..].rotate_right(count);
+            bytes.extend_from_within(sample_range(len, room, rng));
+            bytes[at..].rotate_left(len - at);
         }
         // Havoc within one ABI word.
         3 => {
-            let start = 32 * rng.random_range(0..len.div_ceil(32));
-            mutate_fixed(&mut bytes[start..len.min(start + 32)], rng);
+            if let Some(word) = bytes.chunks_mut(32).choose(rng) {
+                mutate_fixed(word, rng);
+            }
         }
         4 => {
             bytes.drain(sample_range(len, len, rng));
@@ -148,10 +145,8 @@ pub fn mutate_string(value: &mut String, max_len: usize, rng: &mut dyn RngCore) 
         }
         // Delete a char or a range of chars.
         2 => {
-            let max_count = if rng.random() { 1 } else { chars };
-            let range = sample_range(chars, max_count, rng);
-            let end = char_start(value, range.end);
-            value.drain(char_start(value, range.start)..end);
+            let range = sample_range(chars, if rng.random() { 1 } else { chars }, rng);
+            value.drain(char_start(value, range.start)..char_start(value, range.end));
             true
         }
         // Replace a char with one that fits.
@@ -198,16 +193,11 @@ fn mutate_fixed(bytes: &mut [u8], rng: &mut dyn RngCore) {
 /// Overwrites every byte of `bytes` with `0x00`, `0xff` or a random byte,
 /// returning whether any byte changed.
 fn overwrite(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
-    let fill = rng.random_range(0..3);
+    let fill = [Some(0x00), Some(0xff), None][rng.random_range(0..3)];
     let mut changed = false;
     for byte in bytes {
-        let new = match fill {
-            0 => 0x00,
-            1 => 0xff,
-            _ => rng.random(),
-        };
-        changed |= *byte != new;
-        *byte = new;
+        let new = fill.unwrap_or_else(|| rng.random());
+        changed |= mem::replace(byte, new) != new;
     }
     changed
 }
