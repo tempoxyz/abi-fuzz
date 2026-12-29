@@ -1,4 +1,8 @@
 //! Recursive type-driven [`Mutator`] for [`DynSolValue`].
+//!
+//! [`RecursiveMutator`] walks the value tree, mutates primitives with the matching leaf mutation
+//! and occasionally regenerates them from its [`Generator`]. Callers plug in their own policy
+//! through its hook, e.g. foundry's sender filters and dictionary addresses, at any depth.
 
 use crate::{
     Generator, Mutator,
