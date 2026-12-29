@@ -93,27 +93,56 @@ pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Bytes {
     Bytes::from(buf)
 }
 
-/// Sample a `string` of `0..=max_len` codepoints. 80% ASCII, 15% 2-byte, 5% 3-byte BMP
-/// (skipping the surrogate range so output is always valid UTF-8).
+/// Sample a `string` of `0..=max_len` UTF-8 bytes: 80% printable ASCII, 12% 2-byte, 5% 3-byte
+/// and 3% 4-byte chars, each uniform within its class; a char too wide for the rest is narrowed.
 pub fn sample_string(max_len: usize, rng: &mut dyn RngCore) -> String {
     let len = rng.random_range(0..=max_len);
     let mut s = String::with_capacity(len);
-    for _ in 0..len {
-        let codepoint: u32 = match rng.random_range(0u8..100) {
-            0..80 => rng.random_range(0x20..0x7f),
-            80..95 => rng.random_range(0x80..0x800),
-            _ => {
-                let c = rng.random_range(0x800..0xffff);
-                if (0xd800..=0xdfff).contains(&c) {
-                    0xe000
-                } else {
-                    c
-                }
-            }
+    while s.len() < len {
+        let width = match rng.random_range(0u8..100) {
+            0..80 => 1,
+            80..92 => 2,
+            92..97 => 3,
+            _ => 4,
         };
-        if let Some(ch) = char::from_u32(codepoint) {
-            s.push(ch);
-        }
+        // Char ranges skip the surrogates.
+        s.push(match width.min(len - s.len()) {
+            1 => rng.random_range(' '..='~'),
+            2 => rng.random_range('\u{80}'..='\u{7ff}'),
+            3 => rng.random_range('\u{800}'..='\u{ffff}'),
+            _ => rng.random_range('\u{10000}'..='\u{10ffff}'),
+        });
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample_string;
+    use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
+
+    const DRAWS: usize = 2_000;
+
+    #[test_case(0)]
+    #[test_case(1)]
+    #[test_case(2)]
+    #[test_case(3)]
+    #[test_case(4)]
+    #[test_case(96)]
+    fn strings_stay_within_max_len_bytes(max_len: usize) {
+        let mut rng = StdRng::seed_from_u64(0);
+        for _ in 0..DRAWS {
+            assert!(sample_string(max_len, &mut rng).len() <= max_len);
+        }
+    }
+
+    #[test]
+    fn strings_reach_every_utf8_width() {
+        let mut rng = StdRng::seed_from_u64(0);
+        let all: String = (0..DRAWS).map(|_| sample_string(96, &mut rng)).collect();
+        for width in 1..=4 {
+            assert!(all.chars().any(|c| c.len_utf8() == width), "{width}");
+        }
+    }
 }

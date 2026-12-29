@@ -7,7 +7,7 @@
 //! - [`Generator`] — produce a fresh [`DynSolValue`] for a [`DynSolType`].
 //! - [`Mutator`] — perturb an existing [`DynSolValue`] in place.
 //! - [`Dictionary`] — typed value oracle consulted by both.
-//! - [`Catalog`] — look up functions and generate arguments from pre-parsed types.
+//! - [`Catalog`] — look up functions as [`Call`]s that decode and encode their arguments.
 //! - [`Runner`] — thin RNG holder used by foundry-style fuzz workers.
 //!
 //! Built-in implementations live in [`generators`] and [`mutators`]; pick one
@@ -23,19 +23,19 @@
 //! - [`shrink`] — deterministic deletion candidates and causal slicing for minimizing failing sequences.
 //!
 //! ```
-//! use abi_fuzz::{Generator, generators::RandomGenerator};
+//! use abi_fuzz::{Call, generators::RandomGenerator};
 //! use alloy_json_abi::Function;
 //!
-//! let func = Function::parse("transfer(address,uint256)").unwrap();
+//! let call = Call::try_from(Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 //! let mut rng = abi_fuzz::Runner::random();
-//! let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
+//! let args = call.generate_args(&mut RandomGenerator::default(), &mut rng);
+//! let calldata = call.encode(&args).unwrap();
 //! ```
 
 #![warn(missing_docs, unreachable_pub)]
 
-use alloy_dyn_abi::{DynSolType, DynSolValue, JsonAbiExt};
-use alloy_json_abi::Function;
-use alloy_primitives::{Address, Bytes, I256, U256};
+use alloy_dyn_abi::{DynSolType, DynSolValue};
+use alloy_primitives::{Address, I256, U256};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 
@@ -140,26 +140,6 @@ pub trait Generator {
         let _ = constraints;
         self.generate(ty, rng)
     }
-
-    /// Generate one value per input parameter of `func`.
-    fn generate_args(&mut self, func: &Function, rng: &mut dyn RngCore) -> Vec<DynSolValue> {
-        func.inputs
-            .iter()
-            .map(|p| {
-                self.generate(
-                    &p.selector_type().parse().expect("valid selector type"),
-                    rng,
-                )
-            })
-            .collect()
-    }
-
-    /// ABI-encode generated arguments as calldata (selector + args) for `func`.
-    fn generate_calldata(&mut self, func: &Function, rng: &mut dyn RngCore) -> Bytes {
-        func.abi_encode_input(&self.generate_args(func, rng))
-            .expect("type-driven generation always encodes")
-            .into()
-    }
 }
 
 /// Mutates an existing [`DynSolValue`] in place. Returning `false` lets a composer fall back, and
@@ -191,7 +171,7 @@ pub struct Constraints {
     pub max: Option<DynSolValue>,
     /// Numeric range bias.
     pub weighted: Weighted,
-    /// Maximum generated length for variable-sized values.
+    /// Maximum generated length: items for arrays, bytes for `bytes` and `string`.
     pub max_len: Option<usize>,
     /// Values that must not be generated.
     pub excluded: Vec<DynSolValue>,
@@ -251,7 +231,7 @@ impl Constraints {
         if let Some(max_len) = self.max_len {
             match value {
                 DynSolValue::Bytes(bytes) if bytes.len() > max_len => return false,
-                DynSolValue::String(string) if string.chars().count() > max_len => return false,
+                DynSolValue::String(string) if string.len() > max_len => return false,
                 DynSolValue::Array(values) if values.len() > max_len => return false,
                 _ => {}
             }
@@ -370,5 +350,18 @@ impl<R: RngCore> RngCore for Runner<R> {
 impl<R: RngCore + std::fmt::Debug> std::fmt::Debug for Runner<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runner").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Constraints;
+    use alloy_dyn_abi::DynSolValue;
+    use test_case::test_case;
+
+    #[test_case("abcd" => true)]
+    #[test_case("😀😀" => false)]
+    fn max_len_counts_string_bytes(string: &str) -> bool {
+        Constraints::max_len(4).satisfied_by(&DynSolValue::String(string.into()))
     }
 }

@@ -2,7 +2,7 @@
 //! Run with `cargo run --example dependencies`.
 
 use abi_fuzz::{
-    Runner,
+    Call, Runner,
     mutators::{IdRemap, seq::ListEdit},
     shrink::deletions,
 };
@@ -17,22 +17,22 @@ fn binding(param: &Param) -> Option<(&str, &str)> {
 }
 
 fn main() -> Result<()> {
-    let open = Function::parse("open() returns (uint64 id)")?;
-    let close = Function::parse("close(uint64 id, uint64 amount)")?;
-    let mut calls: Vec<(&Function, Bytes)> = vec![
-        (&open, open.abi_encode_input(&[])?.into()),
-        (&open, open.abi_encode_input(&[])?.into()),
+    let open = Call::try_from(Function::parse("open() returns (uint64 id)")?)?;
+    let close = Call::try_from(Function::parse("close(uint64 id, uint64 amount)")?)?;
+    let mut calls: Vec<(&Call<()>, Bytes)> = vec![
+        (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
+        (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
         (
             &close,
-            close.abi_encode_input(&[2u64.into(), 2u64.into()])?.into(),
+            close.encode(&DynSolValue::Tuple(vec![2u64.into(), 2u64.into()]))?,
         ),
     ];
 
     // Keep results indexed by original position, even for identical calls.
     let mut original = Contract::default();
     let mut saved = Vec::with_capacity(calls.len());
-    for (func, input) in &calls {
-        saved.push(original.execute(func, input)?);
+    for (call, input) in &calls {
+        saved.push(original.execute(&call.function, input)?);
     }
     assert_eq!(original.closed, Some((U256::from(2), U256::from(2))));
 
@@ -64,11 +64,16 @@ fn main() -> Result<()> {
         }
         break;
     }
-    assert_eq!(calls, edited);
+    assert!(
+        calls
+            .iter()
+            .map(|(_, input)| input)
+            .eq(edited.iter().map(|(_, input)| input))
+    );
     // The amount happens to equal the old ID and must stay unchanged.
     assert_eq!(
-        calls[1].1.as_ref(),
-        close.abi_encode_input(&[1u64.into(), 2u64.into()])?
+        calls[1].1,
+        close.encode(&DynSolValue::Tuple(vec![1u64.into(), 2u64.into()]))?
     );
     Ok(())
 }
@@ -84,14 +89,15 @@ struct Contract {
 impl Contract {
     fn run(
         &mut self,
-        candidate: &mut [(&Function, Bytes)],
+        candidate: &mut [(&Call<()>, Bytes)],
         sites: impl Iterator<Item = usize>,
         saved: &[Option<Vec<u8>>],
     ) -> Result<Vec<Option<Vec<u8>>>> {
         let mut ids = IdRemap::default();
         let mut outputs = Vec::with_capacity(candidate.len());
-        for (site, (func, input)) in sites.zip(candidate) {
-            if let Some(repaired) = ids.rewrite(site, func, input, func.inputs.iter().map(binding))
+        for (site, (call, input)) in sites.zip(candidate) {
+            let func = &call.function;
+            if let Some(repaired) = ids.rewrite(site, call, input, func.inputs.iter().map(binding))
             {
                 *input = repaired;
             }

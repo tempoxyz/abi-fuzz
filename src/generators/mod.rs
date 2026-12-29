@@ -48,7 +48,7 @@ const REPEAT_ARRAY_VALUE_CHANCE_DENOMINATOR: u32 = 100;
 pub struct RandomGenerator<D: Dictionary = NoDict> {
     /// Maximum length for dynamic arrays.
     pub max_array_len: usize,
-    /// Maximum length for `bytes` and `string`.
+    /// Maximum length in bytes for `bytes` and `string`.
     pub max_bytes_len: usize,
     /// Distribution to use for `int<bits>` values.
     pub int: IntDistribution,
@@ -88,7 +88,7 @@ impl<D: Dictionary> Generator for RandomGenerator<D> {
             DynSolType::Address => DynSolValue::Address(sampler::sample_address(rng)),
             DynSolType::Function => DynSolValue::Function(sampler::sample_function(rng)),
             DynSolType::Bytes => {
-                DynSolValue::Bytes(sampler::sample_bytes(self.max_bytes_len, rng).to_vec())
+                DynSolValue::Bytes(sampler::sample_bytes(self.max_bytes_len, rng).into())
             }
             DynSolType::String => {
                 DynSolValue::String(sampler::sample_string(self.max_bytes_len, rng))
@@ -154,7 +154,7 @@ impl<D: Dictionary> Generator for RandomGenerator<D> {
             ),
             DynSolType::Bytes => DynSolValue::Bytes(
                 sampler::sample_bytes(constraints.max_len.unwrap_or(self.max_bytes_len), rng)
-                    .to_vec(),
+                    .into(),
             ),
             DynSolType::String => DynSolValue::String(sampler::sample_string(
                 constraints.max_len.unwrap_or(self.max_bytes_len),

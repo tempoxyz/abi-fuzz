@@ -21,17 +21,19 @@ alloy-primitives = "1.5"
 
 ## Generate a call
 
-Use `Generator::generate_calldata` for fresh inputs. The result includes the
-four-byte selector. Keep one seeded `Runner` per worker for reproducible draws.
+A `Call` resolves a function's argument types once. Generate each argument from
+its type as one tuple and encode it with the four-byte selector. Keep one seeded
+`Runner` per worker for reproducible draws.
 
 ```rust
-use abi_fuzz::{Generator, Runner, generators::RandomGenerator};
+use abi_fuzz::{Call, Runner, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
-let transfer = Function::parse("transfer(address,uint256)").unwrap();
+let transfer = Call::try_from(Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 let mut rng = Runner::seeded([7; 32]);
-let input = RandomGenerator::default().generate_calldata(&transfer, &mut rng);
-assert_eq!(&input[..4], transfer.selector().as_slice());
+let args = transfer.generate_args(&mut RandomGenerator::default(), &mut rng);
+let input = transfer.encode(&args).unwrap();
+assert_eq!(input[..4], transfer.selector);
 ```
 
 For many targets, build a `Catalog` once and use `matching` to look up candidate
@@ -40,23 +42,24 @@ functions. Resolve selector collisions against the call target in your harness.
 ## Reuse observed values
 
 Feed decoded values into a `TokenSet` under their exact ABI types.
-`AbiMutator` picks an argument and `SpliceMutator` replaces a randomly selected
-node with a value of the same type. A dictionary miss leaves it unchanged.
+Decode calldata into its argument tuple. `Call::mutate_arg` picks an argument
+and `SpliceMutator` replaces a randomly selected node with a value of the same
+type. A dictionary miss leaves it unchanged.
 
 ```rust
-use abi_fuzz::{Runner, TokenSet, mutators::{AbiMutator, SpliceMutator}};
-use alloy_dyn_abi::{DynSolType, JsonAbiExt};
+use abi_fuzz::{Call, Runner, TokenSet, mutators::SpliceMutator};
+use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_json_abi::Function;
 
-let close = Function::parse("close(uint64 id)").unwrap();
-let input = close.abi_encode_input(&[1u64.into()]).unwrap();
+let close = Call::try_from(Function::parse("close(uint64 id)").unwrap()).unwrap();
+let input = close.encode(&DynSolValue::Tuple(vec![1u64.into()])).unwrap();
 let mut known = TokenSet::new(Some(256));
 assert!(known.insert(DynSolType::Uint(64), 7u64.into()));
 
 let mut rng = Runner::seeded([7; 32]);
-let mut mutator = AbiMutator::new(SpliceMutator::new(&known));
-let changed = mutator.mutate_calldata(&close, &input, &mut rng).unwrap();
-assert_eq!(changed.as_ref(), close.abi_encode_input(&[7u64.into()]).unwrap());
+let mut args = close.decode(&input).unwrap();
+assert!(close.mutate_arg(&mut SpliceMutator::new(&known), &mut args, &mut rng));
+assert_eq!(args, DynSolValue::Tuple(vec![7u64.into()]));
 ```
 
 Use `RecursiveMutator` to perturb existing values without a dictionary. Its
