@@ -172,21 +172,23 @@ pub fn mutate_string(value: &mut String, max_len: usize, rng: &mut dyn RngCore) 
 /// Changes `bytes`, which must hold `1..=32` bytes, by one havoc byte op.
 fn mutate_fixed(bytes: &mut [u8], rng: &mut dyn RngCore) {
     let original = Word::right_padding_from(bytes);
-    let applied = match rng.random_range(0..7) {
-        0 => havoc::bit_flip(bytes, rng),
-        1..=3 => {
-            write_interesting(bytes, rng);
-            true
+    // Every op applies to non-empty `bytes`, so only an unchanged result needs the fallback.
+    match rng.random_range(0..7) {
+        // A bit flip, which the fallback below performs.
+        0 => {}
+        1..=3 => write_interesting(bytes, rng),
+        4 => {
+            havoc::arith(bytes, rng);
         }
-        4 => havoc::arith(bytes, rng),
-        5 => havoc::boundary(bytes, rng),
+        5 => {
+            havoc::boundary(bytes, rng);
+        }
         _ => {
             let index = rng.random_range(0..bytes.len());
-            havoc::resample(&mut bytes[index..=index], rng)
+            havoc::resample(&mut bytes[index..=index], rng);
         }
-    };
-    if !applied || *bytes == original[..bytes.len()] {
-        // A bit flip always changes non-empty `bytes`.
+    }
+    if *bytes == original[..bytes.len()] {
         havoc::bit_flip(bytes, rng);
     }
 }
