@@ -6,10 +6,8 @@ use alloy_primitives::{Address, Function, U160};
 use rand::{Rng, RngCore, seq::IteratorRandom};
 use std::{iter, mem, ops::Range};
 
-/// Characters that commonly break string handling: control, whitespace and
-/// escape characters, multi-byte encodings, the replacement character, and
-/// invisible, direction-overriding and combining code points.
-const SPECIAL_CHARS: [char; 13] = [
+/// Characters that commonly break string handling.
+const SPECIAL_CHARS: &[char] = &[
     '\0', '\n', '\t', ' ', '"', '\\', '\u{7f}', 'é', '\u{FFFD}', '\u{200B}', '\u{202E}', '\u{301}',
     '😀',
 ];
@@ -79,27 +77,28 @@ pub fn mutate_bytes(bytes: &mut Vec<u8>, max_len: usize, rng: &mut dyn RngCore) 
             // The insertion changes the length whatever bytes it fills in.
             overwrite(&mut bytes[at..at + count], rng);
         }
-        // Zero-pad to the next ABI word boundary.
-        1 => bytes.resize((len + 1).next_multiple_of(32).min(max_len), 0),
+        1 => bytes.resize(
+            (len + 1).next_multiple_of(Word::len_bytes()).min(max_len),
+            0,
+        ),
         // Insert a copy of a range.
         2 => {
             let at = rng.random_range(0..=len);
             bytes.extend_from_within(sample_range(len, room, rng));
             bytes[at..].rotate_left(len - at);
         }
-        // Havoc within one ABI word.
         3 => {
-            if let Some(word) = bytes.chunks_mut(32).choose(rng) {
-                mutate_fixed(word, rng);
+            if let Some(chunk) = bytes.chunks_mut(Word::len_bytes()).choose(rng) {
+                mutate_fixed(chunk, rng);
             }
         }
         4 => {
             bytes.drain(sample_range(len, len, rng));
         }
         5 => {
-            let range = &mut bytes[sample_range(len, len, rng)];
-            if !overwrite(range, rng) {
-                havoc::bit_flip(range, rng);
+            let chunk = &mut bytes[sample_range(len, len, rng)];
+            if !overwrite(chunk, rng) {
+                havoc::bit_flip(chunk, rng);
             }
         }
         _ => bytes.truncate(rng.random_range(0..len)),
@@ -134,7 +133,7 @@ pub fn mutate_string(value: &mut String, max_len: usize, rng: &mut dyn RngCore) 
             let start = char_start(value, rng.random_range(0..chars));
             let end = value[start..]
                 .char_indices()
-                .map(|(offset, char)| start + offset + char.len_utf8())
+                .map(|(offset, c)| start + offset + c.len_utf8())
                 .take_while(|end| end - start <= room)
                 .choose(rng);
             if let Some(end) = end {
@@ -190,8 +189,8 @@ fn mutate_fixed(bytes: &mut [u8], rng: &mut dyn RngCore) {
     }
 }
 
-/// Overwrites every byte of `bytes` with `0x00`, `0xff` or a random byte,
-/// returning whether any byte changed.
+/// Fills `bytes` with all `0x00`, all `0xff` or random bytes, returning
+/// whether any byte changed.
 fn overwrite(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
     let fill = [Some(0x00), Some(0xff), None][rng.random_range(0..3)];
     let mut changed = false;
@@ -242,9 +241,6 @@ mod tests {
     const DRAWS: usize = 2_000;
     const MAX_LENS: [usize; 5] = [0, 1, 7, 32, 96];
 
-    /// Mutates `input` `DRAWS` times under each of `MAX_LENS`, asserting the
-    /// return value, that `true` means a change, and that no result grows past
-    /// the bound, and returns the results.
     fn mutate_bounded<T: AsRef<[u8]> + Clone + Debug + PartialEq>(
         input: &T,
         mutate: fn(&mut T, usize, &mut dyn RngCore) -> bool,
@@ -340,7 +336,7 @@ mod tests {
         assert!(
             grown
                 .iter()
-                .any(|value| value.chars().any(|char| char.len_utf8() == 4))
+                .any(|value| value.chars().any(|c| c.len_utf8() == 4))
         );
         // A lone 4-byte char has no copy that fits a 7-byte bound.
         for input in ["a", "😀", "\0é\u{202E}", &"a😀".repeat(20)] {
