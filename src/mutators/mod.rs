@@ -26,7 +26,7 @@ mod recursive;
 pub mod seq;
 mod splice;
 
-pub use abi::{AbiMutator, IdRemap};
+pub use abi::IdRemap;
 pub use field::FieldMutator;
 pub use leaf::{
     mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int, mutate_string,

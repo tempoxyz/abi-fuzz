@@ -7,7 +7,7 @@
 //! - [`Generator`] — produce a fresh [`DynSolValue`] for a [`DynSolType`].
 //! - [`Mutator`] — perturb an existing [`DynSolValue`] in place.
 //! - [`Dictionary`] — typed value oracle consulted by both.
-//! - [`Catalog`] — look up functions and generate arguments from pre-parsed types.
+//! - [`Catalog`] — look up functions as [`Call`]s that decode and encode their arguments.
 //! - [`Runner`] — thin RNG holder used by foundry-style fuzz workers.
 //!
 //! Built-in implementations live in [`generators`] and [`mutators`]; pick one
@@ -23,19 +23,19 @@
 //! - [`shrink`] — deterministic deletion candidates and causal slicing for minimizing failing sequences.
 //!
 //! ```
-//! use abi_fuzz::{Generator, generators::RandomGenerator};
+//! use abi_fuzz::{Call, generators::RandomGenerator};
 //! use alloy_json_abi::Function;
 //!
-//! let func = Function::parse("transfer(address,uint256)").unwrap();
+//! let call = Call::try_from(Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 //! let mut rng = abi_fuzz::Runner::random();
-//! let calldata = RandomGenerator::default().generate_calldata(&func, &mut rng);
+//! let args = call.generate_args(&mut RandomGenerator::default(), &mut rng);
+//! let calldata = call.encode(&args).unwrap();
 //! ```
 
 #![warn(missing_docs, unreachable_pub)]
 
-use alloy_dyn_abi::{DynSolType, DynSolValue, JsonAbiExt};
-use alloy_json_abi::Function;
-use alloy_primitives::{Address, Bytes, I256, U256};
+use alloy_dyn_abi::{DynSolType, DynSolValue};
+use alloy_primitives::{Address, I256, U256};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 
@@ -139,26 +139,6 @@ pub trait Generator {
     ) -> DynSolValue {
         let _ = constraints;
         self.generate(ty, rng)
-    }
-
-    /// Generate one value per input parameter of `func`.
-    fn generate_args(&mut self, func: &Function, rng: &mut dyn RngCore) -> Vec<DynSolValue> {
-        func.inputs
-            .iter()
-            .map(|p| {
-                self.generate(
-                    &p.selector_type().parse().expect("valid selector type"),
-                    rng,
-                )
-            })
-            .collect()
-    }
-
-    /// ABI-encode generated arguments as calldata (selector + args) for `func`.
-    fn generate_calldata(&mut self, func: &Function, rng: &mut dyn RngCore) -> Bytes {
-        func.abi_encode_input(&self.generate_args(func, rng))
-            .expect("type-driven generation always encodes")
-            .into()
     }
 }
 
