@@ -31,24 +31,29 @@ pub fn deletions(len: usize) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
-/// 1-pass backward def-use causal slice ending at `target`.
+/// Keep only the steps in `0..=target` that could have influenced `target`.
 ///
-/// Seeds the needed key set with the read keys of `target` plus `extra_roots`
-/// (such as keys read by an invariant check), then walks backwards through
-/// `0..target`. Each step whose write keys intersect the needed set is kept:
-/// its written keys are removed (pure overwrites kill earlier writers) and its
-/// read keys are inserted (read-modify-write preserves earlier writers).
+/// Each item is `(reads, writes)` - the state keys (storage slots) read and
+/// written by that step. Pass empty writes for reverted or no-effect steps.
 ///
-/// Callers should pass empty write sets for reverted or no-effect steps.
-/// Returns kept step indices in ascending order, always including `target` when
-/// `target` is in bounds and empty otherwise.
+/// Walks backwards from `target`, tracking `needed` keys seeded with `target`'s
+/// reads and `extra_roots` (e.g. invariant reads). Each step writing a `needed`
+/// key is kept: its writes are removed (overwrites shadow earlier writers) and
+/// its reads are added (read-modify-write preserves earlier writers).
+///
+/// Use as a cheap pre-pass before [`deletions`], then replay to verify (since
+/// unmodeled state like balances or timestamps can still matter). Returns kept
+/// indices in ascending order, or empty if `target` is out of bounds.
 ///
 /// ```
-/// use abi_fuzz::shrink::causal_slice;
-///
-/// let steps = [("", "a"), ("", "b"), ("a", "c"), ("c", "")];
+/// let steps = [
+///     ("", "a"),  // 0: writes `a` (needed by `2`)
+///     ("", "b"),  // 1: writes `b` (never read → dropped)
+///     ("a", "c"), // 2: reads `a`, writes `c` (needed by `3`)
+///     ("c", ""),  // 3: target, reads `c`
+/// ];
 /// let iter = steps.into_iter().map(|(r, w)| (r.bytes(), w.bytes()));
-/// assert_eq!(causal_slice(iter, 3, []), [0, 2, 3]);
+/// assert_eq!(abi_fuzz::shrink::causal_slice(iter, 3, []), [0, 2, 3]);
 /// ```
 pub fn causal_slice<K, R, W, I, E>(steps: I, target: usize, extra_roots: E) -> Vec<usize>
 where
