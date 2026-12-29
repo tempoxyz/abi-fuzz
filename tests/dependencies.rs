@@ -65,20 +65,18 @@ fn edits_preserve_origins_and_seeded_draws() {
 fn zero_copies_skip_without_drawing_a_position() {
     let mut rng = Runner::seeded([8; 32]);
     let mut reference = Runner::seeded([8; 32]);
-    let mut repeat = |repeat_count| {
-        ListMutator {
-            repeat_count,
-            ..ListMutator::default()
-        }
-        .mutate_with::<_, ()>(
-            ListMutation::Repeat,
-            &[1, 2],
-            None,
-            &mut rng,
-            |_| unreachable!(),
-            |_, _| unreachable!(),
-        )
-        .unwrap()
+    let mut repeat = |range| {
+        ListMutator::default()
+            .with_repeat_count(range)
+            .mutate_with::<_, ()>(
+                ListMutation::Repeat,
+                &[1, 2],
+                None,
+                &mut rng,
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+            )
+            .unwrap()
     };
     assert_eq!(repeat(0..0), None);
     assert_eq!(repeat(0..1), None);

@@ -209,6 +209,12 @@ impl<'a> ListMutator<'a> {
         }
     }
 
+    /// Override the number of extra copies inserted by [`ListMutation::Repeat`].
+    pub fn with_repeat_count(mut self, repeat_count: Range<usize>) -> Self {
+        self.repeat_count = repeat_count;
+        self
+    }
+
     /// Generate a fresh list.
     pub fn generate<T, E>(
         &self,
