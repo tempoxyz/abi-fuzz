@@ -62,7 +62,7 @@ fn edits_preserve_origins_and_seeded_draws() {
 }
 
 #[test]
-fn zero_copies_keep_the_list_without_drawing_a_position() {
+fn zero_copies_skip_without_drawing_a_position() {
     let mut rng = Runner::seeded([8; 32]);
     let mut reference = Runner::seeded([8; 32]);
     let mut repeat = |range| {
@@ -79,7 +79,7 @@ fn zero_copies_keep_the_list_without_drawing_a_position() {
             .unwrap()
     };
     assert_eq!(repeat(0..0), None);
-    assert_eq!(repeat(0..1), Some(vec![1, 2]));
+    assert_eq!(repeat(0..1), None);
     assert_eq!(reference.random_range(0..1usize), 0);
     assert_eq!(rng.next_u64(), reference.next_u64());
 }
