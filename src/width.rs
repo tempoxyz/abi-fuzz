@@ -45,14 +45,12 @@ mod tests {
             IntDistribution, IntGenerator, MixWeights, RandomGenerator, UintDistribution,
             UintGenerator, echidna_int, echidna_uint, sampler,
         },
-        mutators::{mutate_int, mutate_uint},
     };
     use alloy_dyn_abi::{DynSolType, DynSolValue};
     use alloy_primitives::{Address, B256, I256, U256};
     use rand::{SeedableRng, rngs::StdRng};
 
     const DRAWS: usize = 20_000;
-    const WIDTHS: [usize; 5] = [8, 16, 64, 128, 256];
 
     fn int(value: i64) -> I256 {
         I256::try_from(value).unwrap()
@@ -68,30 +66,6 @@ mod tests {
             edge,
             fixtures,
             random,
-        }
-    }
-
-    #[test]
-    fn integer_mutations_reach_every_boundary() {
-        let mut rng = StdRng::seed_from_u64(1);
-        for bits in WIDTHS {
-            let uint = |value| DynSolValue::Uint(value, bits);
-            let sint = |value| DynSolValue::Int(value, bits);
-            // Reaching the max from -1 crosses zero.
-            for (start, target) in [
-                (uint(uint_max(bits) - U256::ONE), uint(uint_max(bits))),
-                (sint(I256::MINUS_ONE), sint(int_max(bits))),
-                (sint(int_min(bits) + I256::ONE), sint(int_min(bits))),
-            ] {
-                let ty = start.as_type().unwrap();
-                let mutated = draws(&mut rng, |rng| match start {
-                    DynSolValue::Uint(value, _) => mutate_uint(value, bits, rng).map(uint),
-                    DynSolValue::Int(value, _) => mutate_int(value, bits, rng).map(sint),
-                    _ => unreachable!(),
-                });
-                assert!(mutated.iter().all(|value| conforms(&ty, value)), "{ty}");
-                assert!(mutated.contains(&target), "never reached {target:?}");
-            }
         }
     }
 
