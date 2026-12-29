@@ -39,8 +39,8 @@ functions. Resolve selector collisions against the call target in your harness.
 
 ## Reuse observed values
 
-Feed decoded values into a `TokenSet` under their ABI types. Integers are also
-offered for any wider type of the same sign.
+Insert each decoded value into a `TokenSet` once, under its observed ABI type.
+Integers are also offered for any wider type of the same sign.
 `AbiMutator` picks an argument and `SpliceMutator` replaces a randomly selected
 node with a value of the same type. A dictionary miss leaves it unchanged.
 
