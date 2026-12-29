@@ -289,6 +289,9 @@ mod tests {
                 assert_ne!(mutate_function(value, &mut rng), value);
             }
         }
+        // Only a boundary fill rewrites more than 4 bytes at once.
+        let filled = Word::right_padding_from(&[0xff; 8]);
+        assert!((0..DRAWS).any(|_| mutate_fixed_bytes(Word::ZERO, 8, &mut rng) == filled));
     }
 
     #[test]
