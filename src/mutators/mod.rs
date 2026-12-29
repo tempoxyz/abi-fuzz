@@ -18,6 +18,7 @@ use std::ops::RangeInclusive;
 mod abi;
 mod field;
 pub mod havoc;
+pub mod leaf;
 mod recursive;
 pub mod seq;
 mod splice;
