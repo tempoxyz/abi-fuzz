@@ -324,16 +324,9 @@ pub fn repeat<T: Clone>(seq: &[T], rng: &mut dyn RngCore) -> Vec<T> {
 /// Interleave two sequences element-by-element, picking from each with 50/50
 /// odds. Output length is `min(a.len(), b.len())`.
 pub fn interleave<T: Clone>(a: &[T], b: &[T], rng: &mut dyn RngCore) -> Vec<T> {
-    a.iter()
-        .zip(b.iter())
-        .map(|(x, y)| {
-            if rng.random::<bool>() {
-                x.clone()
-            } else {
-                y.clone()
-            }
-        })
-        .collect()
+    let mut out = a[..a.len().min(b.len())].to_vec();
+    interleave_into(&mut out, b, rng);
+    out
 }
 
 /// Replace a random-length prefix of `seq` using `factory(rng)` for each new
