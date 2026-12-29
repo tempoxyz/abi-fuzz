@@ -1,14 +1,12 @@
 # Mutating a sequence with one worker
 
-On a borrowed slice, `ListMutator::mutate` picks the operation. Use
-`mutate_with` if you already chose one. On an owned vector,
-`SeqMutator::mutate_sequence` lets one worker generate calls, mutate items
-and supply random draws.
+On an owned vector, `SeqMutator::mutate_sequence` lets one worker generate
+calls, mutate items and supply random draws.
 
 | Strategy | When to use it | Result |
 |---|---|---|
 | `Local` | You already chose an append, replacement or item index. No `Clone` bound. | `bool` |
-| `ListMutator` | Pick a weighted edit, using the input itself for crossovers. | `Option<SeqEdit>` |
+| `ListMutator` | Pick a weighted edit, using the input itself for splices. | `Option<SeqEdit>` |
 | `Corpus` | Borrow a second sequence only for splice or interleave. | `Option<SeqEdit>` |
 
 ## Generate from the edited prefix
@@ -85,11 +83,11 @@ assert_eq!(calls.len(), 1);
 - Prefix and suffix edits request one batch per original slot. Use `[T; 1]`
   for single items. Empty batches and batches above `max_batch_len()` skip the
   whole edit. The default is unlimited. Bound allocations in `fresh`.
-- Skips return `false` or `None`. Zero-length replacements and zero repeats
-  return `Some`. Use `SeqEdit::Structural(edit)` for [ID repair](../examples/dependencies.rs).
+- Skips return `false` or `None`, including zero repeats and interleaves
+  without a donor. Use `SeqEdit::Structural(edit)` for [ID repair](../examples/dependencies.rs).
 - Generation and lookup failures preserve input values. RNG draws and worker
   state persist. `mutate_item` must leave the item unchanged on `false` or error.
-- Missing or empty donors fall back to the input. Preserve any preselected
+- Missing or empty donors make splice reuse the input. Preserve any preselected
   corpus indices and defer only the lookup to keep seeded runs reproducible.
 
 Keep execution feedback and block context in the harness. Update resource

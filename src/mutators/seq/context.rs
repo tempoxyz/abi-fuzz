@@ -1,4 +1,4 @@
-use super::{ListMutator, SeqEdit, splice, weighted_pick};
+use super::{ListMutator, SeqEdit, random_range, weighted_pick};
 use rand::{Rng, RngCore};
 
 /// Lends a second sequence to a mutation strategy.
@@ -6,7 +6,8 @@ pub trait DonorPool<T> {
     /// Lookup failure.
     type Error;
 
-    /// A missing or empty donor makes the default strategy reuse the input.
+    /// A missing or empty donor makes the default strategy splice the input with itself and
+    /// skip interleaving.
     fn pick(&mut self, rng: &mut dyn RngCore) -> Result<Option<&[T]>, Self::Error>;
 }
 
@@ -145,7 +146,10 @@ impl ListMutator<'_> {
                 let mut rng = ctx.rng();
                 let donor = pick(&mut rng)?.filter(|d| !d.is_empty());
                 if edit == SeqEdit::Splice {
-                    *input = splice(input, donor.unwrap_or(input), &mut rng);
+                    let donor = donor.unwrap_or(input);
+                    let head = random_range(input.len(), &mut rng);
+                    let tail = random_range(donor.len(), &mut rng);
+                    *input = [&input[head], &donor[tail]].concat();
                 } else if let Some(donor) = donor {
                     input.truncate(donor.len());
                     for (item, other) in input.iter_mut().zip(donor) {
@@ -154,10 +158,7 @@ impl ListMutator<'_> {
                         }
                     }
                 } else {
-                    // Self-interleaving only advances the random stream.
-                    for _ in 0..input.len() {
-                        rng.random::<bool>();
-                    }
+                    return Ok(None);
                 }
             }
             SeqEdit::Item(i) => {
@@ -170,7 +171,7 @@ impl ListMutator<'_> {
                     return Ok(None);
                 }
             }
-            SeqEdit::Replace(ref range) if !range.is_empty() => {
+            SeqEdit::Replace(ref range) => {
                 // Keep the original tail for rollback while the prefix grows in place.
                 let tail = input.split_off(range.start);
                 for _ in 0..range.len() {
@@ -184,7 +185,6 @@ impl ListMutator<'_> {
                 input.extend(tail.into_iter().skip(range.len()));
             }
             SeqEdit::Structural(edit) => edit.apply(input),
-            SeqEdit::Replace(_) | SeqEdit::ZeroRepeat => {}
         }
         Ok(Some(edit))
     }

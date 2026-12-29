@@ -19,7 +19,6 @@ use rand::{Rng, RngCore};
 use std::ops::RangeInclusive;
 
 mod abi;
-mod field;
 pub mod havoc;
 mod leaf;
 mod recursive;
@@ -27,7 +26,6 @@ pub mod seq;
 mod splice;
 
 pub use abi::{AbiMutator, IdRemap};
-pub use field::FieldMutator;
 pub use leaf::{
     mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int, mutate_string,
     mutate_uint,
