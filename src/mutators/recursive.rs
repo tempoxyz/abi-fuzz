@@ -184,11 +184,27 @@ mod tests {
     use alloy_dyn_abi::{DynSolType, DynSolValue};
     use alloy_primitives::{Address, B256, I256, U256};
     use rand::{RngCore, SeedableRng, rngs::StdRng};
+    use test_case::test_case;
 
     const ROUNDS: usize = 500;
 
-    #[test]
-    fn mutations_conform_change_and_report_writes() {
+    fn unit() -> DynSolValue {
+        DynSolValue::Tuple(vec![])
+    }
+
+    #[test_case(
+        "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])",
+        false
+    )]
+    #[test_case("bool", true)]
+    #[test_case("int8", true)]
+    #[test_case("uint256", true)]
+    #[test_case("address", true)]
+    #[test_case("bytes32", true)]
+    #[test_case("function", true)]
+    #[test_case("bytes", true)]
+    #[test_case("string", true)]
+    fn mutations_conform_change_and_report_writes(ty: &str, always_writes: bool) {
         const MAX_BYTES_LEN: usize = 8;
         let mut rng = StdRng::seed_from_u64(0);
         let generator = RandomGenerator {
@@ -199,40 +215,25 @@ mod tests {
             max_bytes_len: MAX_BYTES_LEN,
             ..RecursiveMutator::new(generator, NoHook)
         };
-        for (ty, always_writes) in [
-            (
-                "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])",
-                false,
-            ),
-            ("bool", true),
-            ("int8", true),
-            ("uint256", true),
-            ("address", true),
-            ("bytes32", true),
-            ("function", true),
-            ("bytes", true),
-            ("string", true),
-        ] {
-            let ty: DynSolType = ty.parse().unwrap();
-            let mut value = mutator.generator.generate(&ty, &mut rng);
-            let mut changes = 0;
-            for _ in 0..ROUNDS {
-                let before = value.clone();
-                let wrote = mutator.mutate(&ty, &mut value, &mut rng);
-                assert!(conforms(&ty, &value), "{ty}: {value:?}");
-                assert!(
-                    value
-                        .as_bytes()
-                        .is_none_or(|bytes| bytes.len() <= MAX_BYTES_LEN)
-                );
-                assert!(
-                    wrote || (!always_writes && value == before),
-                    "{ty}: {before:?} -> {value:?}"
-                );
-                changes += usize::from(value != before);
-            }
-            assert!(changes > ROUNDS / 2, "{ty}: {changes} changes");
+        let ty: DynSolType = ty.parse().unwrap();
+        let mut value = mutator.generator.generate(&ty, &mut rng);
+        let mut changes = 0;
+        for _ in 0..ROUNDS {
+            let before = value.clone();
+            let wrote = mutator.mutate(&ty, &mut value, &mut rng);
+            assert!(conforms(&ty, &value), "{value:?}");
+            assert!(
+                value
+                    .as_bytes()
+                    .is_none_or(|bytes| bytes.len() <= MAX_BYTES_LEN)
+            );
+            assert!(
+                wrote || (!always_writes && value == before),
+                "{before:?} -> {value:?}"
+            );
+            changes += usize::from(value != before);
         }
+        assert!(changes > ROUNDS / 2, "{changes} changes");
     }
 
     #[test]
@@ -303,49 +304,32 @@ mod tests {
         assert!(hooked && regenerated, "{hooked} {regenerated}");
     }
 
-    #[test]
-    fn empty_values_and_shape_mismatches() {
-        let mut rng = StdRng::seed_from_u64(2);
-        let bool = DynSolValue::Bool;
-        let unit = || DynSolValue::Tuple(vec![]);
-        for (ty, value, max_array_len, writes) in [
-            ("bool[]", DynSolValue::Array(vec![]), 1, true),
-            ("bool[]", DynSolValue::Array(vec![]), 0, false),
-            // The chosen child has no child to mutate.
-            ("(())", DynSolValue::Tuple(vec![unit()]), 1, false),
-            (
-                "()[2]",
-                DynSolValue::FixedArray(vec![unit(), unit()]),
-                1,
-                false,
-            ),
-            ("bool[]", bool(true), 1, true),
-            ("uint8", bool(true), 1, true),
-            ("uint8", DynSolValue::Uint(U256::ZERO, 16), 1, true),
-            ("int8", DynSolValue::Int(I256::ZERO, 16), 1, true),
-            ("bytes2", DynSolValue::FixedBytes(B256::ZERO, 3), 1, true),
-            (
-                "bool[2]",
-                DynSolValue::FixedArray(vec![bool(true)]),
-                1,
-                true,
-            ),
-            ("(bool,bool)", DynSolValue::Tuple(vec![bool(true)]), 1, true),
-        ] {
-            let ty: DynSolType = ty.parse().unwrap();
-            let mut mutator = RecursiveMutator {
-                max_array_len,
-                ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
-            };
-            let mut mutated = value.clone();
-            assert_eq!(
-                mutator.mutate(&ty, &mut mutated, &mut rng),
-                writes,
-                "{ty}: {value:?}"
-            );
-            assert!(conforms(&ty, &mutated), "{ty}: {mutated:?}");
-            assert_eq!(mutated != value, writes, "{ty}: {value:?} -> {mutated:?}");
-        }
+    #[test_case("bool[]", DynSolValue::Array(vec![]), 1 => true; "empty array grows")]
+    #[test_case("bool[]", DynSolValue::Array(vec![]), 0 => false; "empty array at zero cap")]
+    #[test_case("(())", DynSolValue::Tuple(vec![unit()]), 1 => false; "childless child")]
+    #[test_case("()[2]", DynSolValue::FixedArray(vec![unit(), unit()]), 1 => false; "childless elements")]
+    #[test_case("bool[]", DynSolValue::Bool(true), 1 => true; "bool for array")]
+    #[test_case("uint8", DynSolValue::Bool(true), 1 => true; "bool for uint")]
+    #[test_case("uint8", DynSolValue::Uint(U256::ZERO, 16), 1 => true; "uint width")]
+    #[test_case("int8", DynSolValue::Int(I256::ZERO, 16), 1 => true; "int width")]
+    #[test_case("bytes2", DynSolValue::FixedBytes(B256::ZERO, 3), 1 => true; "bytes width")]
+    #[test_case("bool[2]", DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]), 1 => true; "fixed array length")]
+    #[test_case("(bool,bool)", DynSolValue::Tuple(vec![DynSolValue::Bool(true)]), 1 => true; "tuple arity")]
+    fn empty_values_and_shape_mismatches(
+        ty: &str,
+        value: DynSolValue,
+        max_array_len: usize,
+    ) -> bool {
+        let ty: DynSolType = ty.parse().unwrap();
+        let mut mutator = RecursiveMutator {
+            max_array_len,
+            ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
+        };
+        let mut mutated = value.clone();
+        let wrote = mutator.mutate(&ty, &mut mutated, &mut StdRng::seed_from_u64(2));
+        assert!(conforms(&ty, &mutated), "{mutated:?}");
+        assert_eq!(mutated != value, wrote, "{mutated:?}");
+        wrote
     }
 
     #[test]
@@ -357,7 +341,7 @@ mod tests {
         };
         // A `()` element never mutates, so picking one applies no edit.
         let ty: DynSolType = "()[]".parse().unwrap();
-        let value = DynSolValue::Array(vec![DynSolValue::Tuple(vec![]); 3]);
+        let value = DynSolValue::Array(vec![unit(); 3]);
         let mut skipped = 0;
         for _ in 0..64 {
             let mut mutated = value.clone();

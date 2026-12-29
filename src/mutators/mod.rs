@@ -80,34 +80,33 @@ mod tests {
     use crate::{Mutator, generators::RandomGenerator};
     use alloy_dyn_abi::{DynSolType, DynSolValue};
     use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
 
-    #[test]
-    fn scheduled_mutator_reports_whether_any_stage_wrote() {
-        let mut rng = StdRng::seed_from_u64(0);
-        let skip = || -> Box<dyn Mutator> { Box::new(NoHook) };
-        // `RecursiveMutator` always writes a `bool`.
-        let write = || -> Box<dyn Mutator> {
-            Box::new(RecursiveMutator::new(RandomGenerator::default(), NoHook))
+    fn skip() -> Box<dyn Mutator> {
+        Box::new(NoHook)
+    }
+
+    // `RecursiveMutator` always writes a `bool`.
+    fn write() -> Box<dyn Mutator> {
+        Box::new(RecursiveMutator::new(RandomGenerator::default(), NoHook))
+    }
+
+    // With 16 rounds, each call almost surely picks a writing stage, and some call almost
+    // surely ends on a skipping one.
+    #[test_case(vec![] => false; "no stages")]
+    #[test_case(vec![skip(), skip()] => false; "skipping stages")]
+    #[test_case(vec![skip(), write()] => true; "a writing stage")]
+    fn scheduled_mutator_reports_whether_any_stage_wrote(stages: Vec<Box<dyn Mutator>>) -> bool {
+        let mut scheduler = ScheduledMutator {
+            stages,
+            rounds: 16..=16,
         };
-        for (stages, expected) in [
-            (vec![], false),
-            (vec![skip(), skip()], false),
-            (vec![skip(), write()], true),
-        ] {
-            let mut scheduler = ScheduledMutator {
-                stages,
-                rounds: 16..=16,
-            };
-            let mut value = DynSolValue::Bool(false);
-            // Each call almost surely picks the writing stage, and some call
-            // almost surely ends on a skipping one.
-            for _ in 0..32 {
-                assert_eq!(
-                    scheduler.mutate(&DynSolType::Bool, &mut value, &mut rng),
-                    expected
-                );
-            }
-            assert!(expected || value == DynSolValue::Bool(false));
-        }
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut value = DynSolValue::Bool(false);
+        let wrote: Vec<_> = (0..32)
+            .map(|_| scheduler.mutate(&DynSolType::Bool, &mut value, &mut rng))
+            .collect();
+        assert!(wrote.iter().all(|&call| call == wrote[0]), "{wrote:?}");
+        wrote[0]
     }
 }

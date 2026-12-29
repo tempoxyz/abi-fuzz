@@ -144,7 +144,8 @@ impl<D: Dictionary> TokenReplace<D> {
 impl<D: Dictionary> Mutator for TokenReplace<D> {
     fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut leaves = Vec::new();
-        collect_leaf_paths(value, &mut Vec::new(), &mut leaves);
+        let is_leaf = |v: &DynSolValue| children(v).is_none();
+        collect_paths(value, is_leaf, &mut Vec::new(), &mut leaves);
         let Some(path) = leaves.choose(rng) else {
             return false;
         };
@@ -184,7 +185,13 @@ impl<D: Dictionary> TokenInsert<D> {
 impl<D: Dictionary> Mutator for TokenInsert<D> {
     fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut sites = Vec::new();
-        collect_insertable_paths(value, &mut Vec::new(), &mut sites);
+        let insertable = |v: &DynSolValue| {
+            matches!(
+                v,
+                DynSolValue::Array(_) | DynSolValue::Bytes(_) | DynSolValue::String(_)
+            )
+        };
+        collect_paths(value, insertable, &mut Vec::new(), &mut sites);
         let Some(path) = sites.choose(rng) else {
             return false;
         };
@@ -346,16 +353,6 @@ impl<T: Tokens> Tokens for NeighborhoodExpander<T> {
 /// child list (`Tuple`/`Array`/`FixedArray`/`CustomStruct`).
 type Path = Vec<usize>;
 
-fn is_leaf(v: &DynSolValue) -> bool {
-    !matches!(
-        v,
-        DynSolValue::Tuple(_)
-            | DynSolValue::Array(_)
-            | DynSolValue::FixedArray(_)
-            | DynSolValue::CustomStruct { .. }
-    )
-}
-
 fn children(v: &DynSolValue) -> Option<&[DynSolValue]> {
     match v {
         DynSolValue::Tuple(c) | DynSolValue::Array(c) | DynSolValue::FixedArray(c) => Some(c),
@@ -364,33 +361,21 @@ fn children(v: &DynSolValue) -> Option<&[DynSolValue]> {
     }
 }
 
-fn collect_leaf_paths(v: &DynSolValue, here: &mut Path, out: &mut Vec<Path>) {
-    if is_leaf(v) {
+/// Appends to `out` the path of every node of `v` that `select` accepts, `here`
+/// being the path of `v`.
+fn collect_paths(
+    v: &DynSolValue,
+    select: fn(&DynSolValue) -> bool,
+    here: &mut Path,
+    out: &mut Vec<Path>,
+) {
+    if select(v) {
         out.push(here.clone());
-        return;
     }
-    if let Some(cs) = children(v) {
-        for (i, child) in cs.iter().enumerate() {
-            here.push(i);
-            collect_leaf_paths(child, here, out);
-            here.pop();
-        }
-    }
-}
-
-fn collect_insertable_paths(v: &DynSolValue, here: &mut Path, out: &mut Vec<Path>) {
-    match v {
-        DynSolValue::Array(_) | DynSolValue::Bytes(_) | DynSolValue::String(_) => {
-            out.push(here.clone())
-        }
-        _ => {}
-    }
-    if let Some(cs) = children(v) {
-        for (i, child) in cs.iter().enumerate() {
-            here.push(i);
-            collect_insertable_paths(child, here, out);
-            here.pop();
-        }
+    for (i, child) in children(v).into_iter().flatten().enumerate() {
+        here.push(i);
+        collect_paths(child, select, here, out);
+        here.pop();
     }
 }
 

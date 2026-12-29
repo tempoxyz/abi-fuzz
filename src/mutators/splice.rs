@@ -114,53 +114,39 @@ mod tests {
     use alloy_dyn_abi::{DynSolType, DynSolValue};
     use alloy_primitives::{Address, U256};
     use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
 
-    #[test]
-    fn splice_replaces_the_chosen_node_only_on_a_hit() {
-        const KNOWN: Address = Address::repeat_byte(1);
+    const KNOWN: Address = Address::repeat_byte(1);
+
+    fn nested(address: Address) -> DynSolValue {
+        DynSolValue::Tuple(vec![
+            DynSolValue::Bool(true),
+            DynSolValue::Array(vec![DynSolValue::Tuple(vec![
+                DynSolValue::Uint(U256::ONE, 8),
+                address.into(),
+            ])]),
+        ])
+    }
+
+    // Only the address has a dictionary entry, and a value whose shape does not match its
+    // type hides the nodes below it.
+    #[test_case("(bool,(uint8,address)[])", nested(Address::ZERO) => Some(nested(KNOWN)); "nested hit")]
+    #[test_case("(address)", DynSolValue::Array(vec![Address::ZERO.into()]) => None; "variant mismatch")]
+    #[test_case("(address)", DynSolValue::Tuple(vec![Address::ZERO.into(); 2]) => None; "length mismatch")]
+    fn splice_writes_only_on_a_hit(ty: &str, value: DynSolValue) -> Option<DynSolValue> {
+        let ty: DynSolType = ty.parse().unwrap();
+        let mut mutator =
+            SpliceMutator::new(TokenSet::from_pairs([(DynSolType::Address, KNOWN.into())]));
         let mut rng = StdRng::seed_from_u64(0);
-        let mut mutator = SpliceMutator::new(TokenSet::from_pairs([(
-            DynSolType::Address,
-            DynSolValue::Address(KNOWN),
-        )]));
-        let nested = |address| {
-            DynSolValue::Tuple(vec![
-                DynSolValue::Bool(true),
-                DynSolValue::Array(vec![DynSolValue::Tuple(vec![
-                    DynSolValue::Uint(U256::ONE, 8),
-                    DynSolValue::Address(address),
-                ])]),
-            ])
-        };
-        // Only the address, one of six nodes, has a dictionary entry. A value whose
-        // shape does not match its type hides the nodes below it.
-        for (ty, value, spliced) in [
-            (
-                "(bool,(uint8,address)[])",
-                nested(Address::ZERO),
-                Some(nested(KNOWN)),
-            ),
-            (
-                "(address)",
-                DynSolValue::Array(vec![Address::ZERO.into()]),
-                None,
-            ),
-            (
-                "(address)",
-                DynSolValue::Tuple(vec![Address::ZERO.into(); 2]),
-                None,
-            ),
-        ] {
-            let ty: DynSolType = ty.parse().unwrap();
-            let mut hits = 0;
-            for _ in 0..60 {
-                let mut mutated = value.clone();
-                let hit = mutator.mutate(&ty, &mut mutated, &mut rng);
-                let expected = if hit { spliced.as_ref() } else { Some(&value) };
-                assert_eq!(Some(&mutated), expected, "{ty}");
-                hits += usize::from(hit);
+        let mut spliced = None;
+        for _ in 0..60 {
+            let mut mutated = value.clone();
+            if mutator.mutate(&ty, &mut mutated, &mut rng) {
+                assert_eq!(spliced.get_or_insert_with(|| mutated.clone()), &mutated);
+            } else {
+                assert_eq!(mutated, value);
             }
-            assert_eq!(hits > 0, spliced.is_some(), "{ty}: {hits} hits");
         }
+        spliced
     }
 }
