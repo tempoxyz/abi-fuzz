@@ -87,7 +87,9 @@ impl<D: Dictionary> Generator for RandomGenerator<D> {
             DynSolType::Bool => DynSolValue::Bool(sampler::sample_bool(rng)),
             DynSolType::Address => DynSolValue::Address(sampler::sample_address(rng)),
             DynSolType::Function => DynSolValue::Function(sampler::sample_function(rng)),
-            DynSolType::Bytes => DynSolValue::Bytes(sampler::sample_bytes(self.max_bytes_len, rng)),
+            DynSolType::Bytes => {
+                DynSolValue::Bytes(sampler::sample_bytes(self.max_bytes_len, rng).into())
+            }
             DynSolType::String => {
                 DynSolValue::String(sampler::sample_string(self.max_bytes_len, rng))
             }
@@ -150,10 +152,10 @@ impl<D: Dictionary> Generator for RandomGenerator<D> {
                 constrained_int(self.int.sample(*n, rng), *n, constraints, rng),
                 *n,
             ),
-            DynSolType::Bytes => DynSolValue::Bytes(sampler::sample_bytes(
-                constraints.max_len.unwrap_or(self.max_bytes_len),
-                rng,
-            )),
+            DynSolType::Bytes => DynSolValue::Bytes(
+                sampler::sample_bytes(constraints.max_len.unwrap_or(self.max_bytes_len), rng)
+                    .into(),
+            ),
             DynSolType::String => DynSolValue::String(sampler::sample_string(
                 constraints.max_len.unwrap_or(self.max_bytes_len),
                 rng,

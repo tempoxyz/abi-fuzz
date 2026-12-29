@@ -11,7 +11,7 @@
 //! hold a [`crate::generators::RandomGenerator`] field and delegate to it.
 
 use crate::width;
-use alloy_primitives::{Address, B256, Function as SolFunction, I256, U256};
+use alloy_primitives::{Address, B256, Bytes, Function as SolFunction, I256, U256};
 use rand::{Rng, RngCore};
 
 /// Sample a uniform random `bool`.
@@ -86,11 +86,11 @@ pub fn sample_fixed_bytes(n: usize, rng: &mut dyn RngCore) -> B256 {
 }
 
 /// Sample dynamic `bytes` of length in `0..=max_len`.
-pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Vec<u8> {
+pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Bytes {
     let len = rng.random_range(0..=max_len);
     let mut buf = vec![0u8; len];
     rng.fill_bytes(&mut buf);
-    buf
+    Bytes::from(buf)
 }
 
 /// Sample a `string` of `0..=max_len` UTF-8 bytes: 80% printable ASCII, 12% 2-byte, 5% 3-byte
