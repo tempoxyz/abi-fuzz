@@ -9,7 +9,7 @@ use crate::{
     mutators::{
         mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int,
         mutate_string, mutate_uint,
-        seq::{ListMutator, SeqContext, SeqMutator},
+        seq::{DEFAULT_LIST_MUTATION_WEIGHTS, ListMutation, ListMutator, SeqContext, SeqMutator},
     },
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
@@ -20,6 +20,14 @@ use std::convert::Infallible;
 pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
 const REGENERATE_ONE_IN: u32 = 8;
+
+/// The default weights without the trailing interleave, which needs a donor.
+const ARRAY_MUTATION_WEIGHTS: &[(ListMutation, u32)] =
+    DEFAULT_LIST_MUTATION_WEIGHTS.split_last().unwrap().1;
+const _: () = assert!(matches!(
+    DEFAULT_LIST_MUTATION_WEIGHTS.last(),
+    Some((ListMutation::Interleave, _))
+));
 
 /// Mutates one random node of a [`DynSolValue`] tree in place, trying `hook` first at each node.
 ///
@@ -64,7 +72,8 @@ impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
                     elem_ty,
                     rng,
                 };
-                let Ok(edit) = ListMutator::default().mutate_sequence(values, &mut ctx);
+                let Ok(edit) =
+                    ListMutator::new(ARRAY_MUTATION_WEIGHTS).mutate_sequence(values, &mut ctx);
                 if edit.is_some() {
                     values.truncate(self.max_dyn_len);
                 }
@@ -225,6 +234,17 @@ mod tests {
                 assert_eq!(pair.as_tuple().unwrap()[0].as_address(), Some(SENTINEL));
             }
         }
+    }
+
+    #[test]
+    fn single_element_arrays_can_become_empty() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), NoHook);
+        let ty: DynSolType = "bool[]".parse().unwrap();
+        assert!((0..ROUNDS).any(|_| {
+            let mut value = DynSolValue::Array(vec![true.into()]);
+            mutator.mutate(&ty, &mut value, &mut rng) && value == DynSolValue::Array(vec![])
+        }));
     }
 
     #[test_case("bool[]", DynSolValue::Array(vec![]), 1 => true; "empty array grows")]

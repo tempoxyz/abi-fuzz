@@ -2,7 +2,7 @@ use abi_fuzz::{
     Runner,
     mutators::seq::{
         Corpus, DonorPool,
-        ListMutation::{Delete, Interleave, Item, Prefix, Repeat, Splice, Suffix, Swap},
+        ListMutation::{self, Delete, Interleave, Item, Prefix, Repeat, Splice, Suffix, Swap},
         ListMutator, Local, SeqContext, SeqEdit, SeqMutator, weighted_pick,
     },
 };
@@ -10,11 +10,9 @@ use rand::{
     RngCore,
     distr::{Distribution, weighted::WeightedIndex},
 };
+use test_case::test_case;
 
-const FAILING_POOL: Pool = Pool {
-    calls: 0,
-    donor: Err("lookup"),
-};
+const FAILING_POOL: Pool = pool(Err("lookup"));
 
 struct Worker {
     rng: Runner,
@@ -102,9 +100,7 @@ fn replacements_see_complete_batches_and_commit_together() {
             }
             expected.extend_from_slice(&original[range.end..]);
             assert_eq!(input, expected);
-            if range.is_empty() {
-                continue;
-            }
+            assert!(!range.is_empty());
 
             let mut check_rollback = |batches: Vec<_>, expected| {
                 let mut input = original.clone();
@@ -132,6 +128,10 @@ struct Pool {
     donor: Result<Option<&'static [usize]>, &'static str>,
 }
 
+const fn pool(donor: Result<Option<&'static [usize]>, &'static str>) -> Pool {
+    Pool { calls: 0, donor }
+}
+
 impl DonorPool<usize> for Pool {
     type Error = &'static str;
 
@@ -139,6 +139,74 @@ impl DonorPool<usize> for Pool {
         self.calls += 1;
         self.donor
     }
+}
+
+#[test]
+fn splices_reach_the_last_item_of_both_sides() {
+    let mut pool = pool(Ok(Some(&[7, 8, 9])));
+    let mut strategy = Corpus {
+        list: ListMutator::new(&[(Splice, 1)]),
+        donors: &mut pool,
+    };
+    let mut worker = Worker::new(0, vec![]);
+    let (mut input_last, mut donor_last) = (false, false);
+    for _ in 0..64 {
+        let mut input = vec![1, 2, 3];
+        let edit = strategy.mutate_sequence(&mut input, &mut worker);
+        assert_eq!(edit, Ok(Some(SeqEdit::Splice)));
+        let split = input
+            .iter()
+            .position(|&item| item >= 7)
+            .unwrap_or(input.len());
+        assert!(input[split..].iter().all(|&item| item >= 7), "{input:?}");
+        for run in [&input[..split], &input[split..]] {
+            assert!(
+                run.windows(2).all(|pair| pair[1] == pair[0] + 1),
+                "{input:?}"
+            );
+        }
+        input_last |= input.contains(&3);
+        donor_last |= input.last() == Some(&9);
+    }
+    assert!(input_last && donor_last);
+}
+
+#[test_case(Splice, None, &[1, 2] ; "self-splice")]
+#[test_case(Interleave, Some(&[7, 8, 9]), &[1] ; "interleave with a longer donor")]
+fn edits_that_reproduce_the_input_are_skipped(
+    op: ListMutation,
+    donor: Option<&'static [usize]>,
+    original: &[usize],
+) {
+    let mut pool = pool(Ok(donor));
+    let weights = [(op, 1)];
+    let mut strategy = Corpus {
+        list: ListMutator::new(&weights),
+        donors: &mut pool,
+    };
+    let mut worker = Worker::new(0, vec![]);
+    let mut rng = Runner::seeded([0; 32]);
+    let (mut skipped, mut slice_skipped) = (false, false);
+    for _ in 0..64 {
+        let mut input = original.to_vec();
+        let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
+        assert_eq!(edit.is_some(), input != original, "{input:?}");
+        skipped |= edit.is_none();
+        let slice_output = strategy
+            .list
+            .mutate_with::<_, ()>(
+                op,
+                original,
+                donor,
+                &mut rng,
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_ne!(slice_output.as_deref(), Some(original));
+        slice_skipped |= slice_output.is_none();
+    }
+    assert!(skipped && slice_skipped);
 }
 
 #[test]
@@ -165,9 +233,9 @@ fn structural_edits_retain_origins_without_a_lookup() {
 }
 
 #[test]
-fn crossovers_propagate_lookup_errors_and_fall_back_on_misses() {
+fn crossovers_propagate_lookup_errors_and_handle_missing_donors() {
     let mut worker = Worker::new(0, vec![]);
-    for op in [Splice, Interleave] {
+    for (op, hit) in [(Splice, SeqEdit::Splice), (Interleave, SeqEdit::Interleave)] {
         let weights = [(op, 1)];
         let mut pool = FAILING_POOL;
         let mut strategy = Corpus {
@@ -196,14 +264,12 @@ fn crossovers_propagate_lookup_errors_and_fall_back_on_misses() {
                     |_| unreachable!(),
                     |_, _| unreachable!(),
                 )
-                .unwrap()
                 .unwrap();
             let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
-            assert!(matches!(
-                (op, edit),
-                (Splice, Some(SeqEdit::Splice)) | (Interleave, Some(SeqEdit::Interleave))
-            ));
-            assert_eq!(input, expected.list);
+            let skipped = op == Interleave && donor.is_none_or(<[_]>::is_empty);
+            assert_eq!(edit, (!skipped).then(|| hit.clone()));
+            assert_eq!(expected.is_none(), skipped);
+            assert_eq!(input, expected.map_or(vec![1, 2, 3], |result| result.list));
             assert_eq!(worker.rng.next_u64(), control.next_u64());
         }
         assert_eq!(strategy.donors.calls, 4);

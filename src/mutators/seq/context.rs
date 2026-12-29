@@ -1,12 +1,12 @@
-use super::{ListMutator, SeqEdit, splice, weighted_pick};
-use rand::{Rng, RngCore};
+use super::{ListMutator, SeqEdit, interleave_into, splice_or_skip, weighted_pick};
+use rand::RngCore;
 
 /// Lends a second sequence to a mutation strategy.
 pub trait DonorPool<T> {
     /// Lookup failure.
     type Error;
 
-    /// A missing or empty donor makes the default strategy reuse the input.
+    /// A missing or empty donor makes the default strategy self-splice and skip interleaving.
     fn pick(&mut self, rng: &mut dyn RngCore) -> Result<Option<&[T]>, Self::Error>;
 }
 
@@ -140,37 +140,23 @@ impl ListMutator<'_> {
         let Some(edit) = self.sample(op, input.len(), &mut ctx.rng()) else {
             return Ok(None);
         };
-        match edit {
+        let applied = match edit {
             SeqEdit::Splice | SeqEdit::Interleave => {
                 let mut rng = ctx.rng();
                 let donor = pick(&mut rng)?.filter(|d| !d.is_empty());
                 if edit == SeqEdit::Splice {
-                    *input = splice(input, donor.unwrap_or(input), &mut rng);
-                } else if let Some(donor) = donor {
-                    input.truncate(donor.len());
-                    for (item, other) in input.iter_mut().zip(donor) {
-                        if !rng.random::<bool>() {
-                            item.clone_from(other);
-                        }
-                    }
+                    splice_or_skip(input, donor, &mut rng)
+                        .map(|out| *input = out)
+                        .is_some()
                 } else {
-                    // Self-interleaving only advances the random stream.
-                    for _ in 0..input.len() {
-                        rng.random::<bool>();
-                    }
+                    donor.is_some_and(|donor| interleave_into(input, donor, &mut rng))
                 }
             }
-            SeqEdit::Item(i) => {
-                if !Local::Item(i).mutate_sequence(input, ctx)? {
-                    return Ok(None);
-                }
-            }
+            SeqEdit::Item(i) => Local::Item(i).mutate_sequence(input, ctx)?,
             SeqEdit::Replace(ref range) if range.len() == 1 => {
-                if !Local::Replace(range.start).mutate_sequence(input, ctx)? {
-                    return Ok(None);
-                }
+                Local::Replace(range.start).mutate_sequence(input, ctx)?
             }
-            SeqEdit::Replace(ref range) if !range.is_empty() => {
+            SeqEdit::Replace(ref range) => {
                 // Keep the original tail for rollback while the prefix grows in place.
                 let tail = input.split_off(range.start);
                 for _ in 0..range.len() {
@@ -182,10 +168,13 @@ impl ListMutator<'_> {
                     }
                 }
                 input.extend(tail.into_iter().skip(range.len()));
+                true
             }
-            SeqEdit::Structural(edit) => edit.apply(input),
-            SeqEdit::Replace(_) | SeqEdit::ZeroRepeat => {}
-        }
-        Ok(Some(edit))
+            SeqEdit::Structural(edit) => {
+                edit.apply(input);
+                true
+            }
+        };
+        Ok(applied.then_some(edit))
     }
 }
