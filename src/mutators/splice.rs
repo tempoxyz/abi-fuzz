@@ -1,10 +1,11 @@
-//! Nautilus-style typed subtree splice from a [`Dictionary`] (LibAFL's `NautilusSpliceMutator`).
+//! Typed subtree splice, as in LibAFL's [`NautilusSpliceMutator`](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
 
 use crate::{Dictionary, Mutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
-/// Replaces a random node with a same-typed dictionary value, or returns `false` on a miss.
+/// Replaces a random node with a same-typed [`Dictionary`] value, or returns `false` on a miss.
+/// It never invents values, so pair it with a [`RecursiveMutator`](crate::mutators::RecursiveMutator).
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,
