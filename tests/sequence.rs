@@ -197,7 +197,7 @@ fn edits_that_reproduce_the_input_are_skipped(
         let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
         assert_eq!(edit.is_some(), input != original, "{input:?}");
         skipped |= edit.is_none();
-        let list = strategy
+        let slice_output = strategy
             .list
             .mutate_with::<_, ()>(
                 op,
@@ -208,8 +208,8 @@ fn edits_that_reproduce_the_input_are_skipped(
                 |_, _| unreachable!(),
             )
             .unwrap();
-        assert_ne!(list.as_deref(), Some(original));
-        slice_skipped |= list.is_none();
+        assert_ne!(slice_output.as_deref(), Some(original));
+        slice_skipped |= slice_output.is_none();
     }
     assert!(skipped && slice_skipped);
 }

@@ -184,8 +184,8 @@ pub struct ListMutationResult<T> {
 
 /// Configured list mutator. [`SeqMutator::mutate_sequence`] uses the input
 /// as its own donor. Use [`Corpus`] to borrow a second sequence.
-/// These and [`Self::mutate`] return the applied edit, or `None` if no edit applies or the
-/// edit reproduces the input by position. Equal-valued items can still yield an identical list.
+/// Mutations return `None` if no edit applies or the edit reproduces the input by position.
+/// Equal-valued items can still yield an identical list.
 #[derive(Debug, Clone)]
 pub struct ListMutator<'a> {
     /// Weighted actions to choose from.
