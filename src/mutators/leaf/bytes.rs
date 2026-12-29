@@ -7,11 +7,7 @@ use alloy_primitives::{Address, Function, U160};
 use rand::{Rng, RngCore, seq::IteratorRandom};
 use std::{iter, mem, ops::Range};
 
-/// Characters that commonly break string handling.
-const SPECIAL_CHARS: &[char] = &[
-    '\0', '\n', '\t', ' ', '"', '\\', '\u{7f}', 'é', '\u{FFFD}', '\u{200B}', '\u{202E}', '\u{301}',
-    '😀',
-];
+const SPECIAL_CHARS: &str = "\0\n\t \"\\\u{7f}é\u{FFFD}\u{200B}\u{202E}\u{301}😀";
 
 /// Returns an address different from `value`.
 pub fn mutate_address(value: Address, rng: &mut dyn RngCore) -> Address {
@@ -212,7 +208,7 @@ fn char_start(value: &str, index: usize) -> usize {
 
 /// A [`SPECIAL_CHARS`] entry or printable ASCII char of at most `max_len` (nonzero) bytes.
 fn sample_char(max_len: usize, rng: &mut dyn RngCore) -> char {
-    let special = SPECIAL_CHARS[rng.random_range(0..SPECIAL_CHARS.len())];
+    let special = SPECIAL_CHARS.chars().choose(rng).expect("non-empty");
     if rng.random() && special.len_utf8() <= max_len {
         special
     } else {
