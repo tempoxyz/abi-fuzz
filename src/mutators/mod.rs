@@ -1,4 +1,9 @@
-//! Built-in [`Mutator`]s, and the leaf, [`havoc`] and [`seq`] building blocks for custom ones.
+//! Built-in [`Mutator`]s and building blocks for custom ones.
+//!
+//! - [`RecursiveMutator`] — type-driven mutation of a value tree, with a hook at every node.
+//! - [`SpliceMutator`] — replaces a node with a same-typed [`Dictionary`](crate::Dictionary) value.
+//! - [`ScheduledMutator`] — LibAFL-style composer applying random stages for random rounds.
+//! - Leaf mutations such as [`mutate_uint`], [`havoc`] byte ops and [`seq`] list edits.
 
 use crate::Mutator;
 use alloy_dyn_abi::{DynSolType, DynSolValue};
