@@ -1,6 +1,7 @@
 //! `address`, `bytes<N>`, `function`, `bytes` and `string` mutations.
 
-use crate::mutators::havoc;
+use super::write_interesting;
+use crate::mutators::havoc::{self, ARITH_MAX};
 use alloy_dyn_abi::Word;
 use alloy_primitives::{Address, Function, U160};
 use rand::{Rng, RngCore, seq::IteratorRandom};
@@ -18,7 +19,7 @@ pub fn mutate_address(value: Address, rng: &mut dyn RngCore) -> Address {
         // Neighbouring addresses, such as sequentially assigned token addresses.
         0 => {
             let int: U160 = value.into();
-            let delta = U160::from(rng.random_range(1u8..=35));
+            let delta = U160::from(rng.random_range(1..=ARITH_MAX));
             Address::from(if rng.random() {
                 int.wrapping_add(delta)
             } else {
@@ -173,9 +174,10 @@ fn mutate_fixed(bytes: &mut [u8], rng: &mut dyn RngCore) {
     let original = Word::right_padding_from(bytes);
     let applied = match rng.random_range(0..7) {
         0 => havoc::bit_flip(bytes, rng),
-        1 => havoc::interesting_byte(bytes, rng),
-        2 => havoc::interesting_word(bytes, rng),
-        3 => havoc::interesting_dword(bytes, rng),
+        1..=3 => {
+            write_interesting(bytes, rng);
+            true
+        }
         4 => havoc::arith(bytes, rng),
         5 => havoc::boundary(bytes, rng),
         _ => {

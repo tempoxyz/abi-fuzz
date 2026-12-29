@@ -1,6 +1,7 @@
 //! `uint<bits>` and `int<bits>` mutations.
 
-use crate::{mutators::havoc, width};
+use super::write_interesting;
+use crate::{mutators::havoc::ARITH_MAX, width};
 use alloy_primitives::{I256, U256, U512};
 use rand::{Rng, RngCore};
 
@@ -40,9 +41,9 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
     let top = U256::ONE << magnitude_bits;
     // `U256` arithmetic wraps, and so does normalizing the result into the type.
     let candidate = match rng.random_range(0..7u8) {
-        // ±1, or ±1..=35 as in AFL's arithmetic stage.
+        // ±1, or up to ±ARITH_MAX as in AFL's arithmetic stage.
         op @ (0 | 1) => {
-            let max_delta: u8 = if op == 0 { 1 } else { 35 };
+            let max_delta = if op == 0 { 1 } else { ARITH_MAX };
             let delta = U256::from(rng.random_range(1..=max_delta));
             if rng.random() {
                 raw + delta
@@ -52,16 +53,9 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
         }
         // A bit flip, which the fallback below performs.
         2 => raw,
-        // An interesting value over 1, 2 or 4 of the low bytes, as many as fit.
         3 => {
             let mut bytes = raw.to_be_bytes::<32>();
-            let low = &mut bytes[32 - bits / 8..];
-            let fits = match rng.random_range(0..=low.len().ilog2().min(2)) {
-                0 => havoc::interesting_byte(low, rng),
-                1 => havoc::interesting_word(low, rng),
-                _ => havoc::interesting_dword(low, rng),
-            };
-            debug_assert!(fits);
+            write_interesting(&mut bytes[32 - bits / 8..], rng);
             U256::from_be_bytes(bytes)
         }
         // Gaussian noise, with foundry's spreads and approximation of the normal.
@@ -124,6 +118,7 @@ mod tests {
     use super::{mutate_int, mutate_uint};
     use crate::{
         conforms,
+        mutators::havoc::ARITH_MAX,
         width::{int_max, int_min, uint_max},
     };
     use alloy_dyn_abi::DynSolValue;
@@ -204,8 +199,8 @@ mod tests {
                 (int(min + I256::ONE), int(min)),
                 (int(I256::MINUS_ONE), int(I256::ZERO)),
                 (int(I256::MINUS_ONE), int(max)),
-                (uint(pattern), uint(pattern + U256::from(35))),
-                (uint(pattern), uint(pattern - U256::from(35))),
+                (uint(pattern), uint(pattern + U256::from(ARITH_MAX))),
+                (uint(pattern), uint(pattern - U256::from(ARITH_MAX))),
                 (uint(pattern), uint(pattern ^ (U256::ONE << (bits - 1)))),
                 (int(I256::ZERO), int(max - I256::ONE)),
                 (uint(pattern), uint(pattern << 1)),
@@ -220,12 +215,12 @@ mod tests {
                     "{start:?} never reached {target:?}"
                 );
             }
-            // From 0, only a boundary is 2^k + 1 beyond arithmetic's ±35, only a negated one is
+            // From 0, only a boundary is 2^k + 1 beyond ±ARITH_MAX, only a negated one is
             // negative, and only an interesting value is 100 shifted by whole bytes.
             for start in [uint(U256::ZERO), int(I256::ZERO)] {
                 let boundary = mutations(&start, &mut rng).take(DRAWS).any(|value| {
                     let pow2 = magnitude(&value) - U256::ONE;
-                    pow2 > U256::from(35)
+                    pow2 > U256::from(ARITH_MAX)
                         && pow2.is_power_of_two()
                         && value.as_int().is_none_or(|(value, _)| value.is_negative())
                 });
