@@ -6,7 +6,6 @@ use alloy_primitives::{I256, U256};
 
 /// Largest `uint<bits>`.
 pub(crate) fn uint_max(bits: usize) -> U256 {
-    debug_assert!((1..=256).contains(&bits), "bit width {bits} out of range");
     U256::MAX >> (256 - bits)
 }
 
@@ -27,7 +26,6 @@ pub(crate) fn truncate(raw: U256, bits: usize) -> U256 {
 
 /// The low `bits` bits of `raw` as a two's-complement `int<bits>`.
 pub(crate) fn sign_extend(raw: U256, bits: usize) -> I256 {
-    debug_assert!((1..=256).contains(&bits), "bit width {bits} out of range");
     let shift = 256 - bits;
     I256::from_raw(raw << shift).asr(shift)
 }
