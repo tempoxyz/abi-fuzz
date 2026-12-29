@@ -44,9 +44,50 @@ pub mod dict;
 pub mod generators;
 pub mod mutators;
 pub mod shrink;
+mod width;
 
 pub use catalog::{Call, Catalog};
 pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
+
+/// Returns whether `value` is a valid ABI value of type `ty`.
+///
+/// The shapes must match as for [`DynSolType::matches`], and in addition every
+/// `uint<N>` and `int<N>` must fit in `N` bits and every `bytes<N>` must be zero
+/// past its first `N` bytes. Like `matches`, struct and field names are not
+/// compared, and a struct value conforms to a tuple type of the same fields.
+pub fn conforms(ty: &DynSolType, value: &DynSolValue) -> bool {
+    match (ty, value) {
+        (DynSolType::Uint(bits), DynSolValue::Uint(value, size)) => {
+            size == bits && value.bit_len() <= *bits
+        }
+        (DynSolType::Int(bits), DynSolValue::Int(value, size)) => {
+            size == bits && width::int_width(*value) <= *bits
+        }
+        (DynSolType::FixedBytes(len), DynSolValue::FixedBytes(word, size)) => {
+            size == len
+                && word
+                    .get(*len..)
+                    .is_some_and(|padding| padding.iter().all(|&byte| byte == 0))
+        }
+        (DynSolType::Array(elem), DynSolValue::Array(values)) => {
+            values.iter().all(|value| conforms(elem, value))
+        }
+        (DynSolType::FixedArray(elem, len), DynSolValue::FixedArray(values)) => {
+            values.len() == *len && values.iter().all(|value| conforms(elem, value))
+        }
+        (
+            DynSolType::Tuple(types) | DynSolType::CustomStruct { tuple: types, .. },
+            DynSolValue::Tuple(values) | DynSolValue::CustomStruct { tuple: values, .. },
+        ) => {
+            types.len() == values.len()
+                && types
+                    .iter()
+                    .zip(values)
+                    .all(|(ty, value)| conforms(ty, value))
+        }
+        _ => ty.matches(value),
+    }
+}
 
 /// Compile integration snippets against the public API.
 #[cfg(doctest)]

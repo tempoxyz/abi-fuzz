@@ -51,7 +51,7 @@ use alloy_json_abi::Function;
 let close = Function::parse("close(uint64 id)").unwrap();
 let input = close.abi_encode_input(&[1u64.into()]).unwrap();
 let mut known = TokenSet::new(Some(256));
-known.insert(DynSolType::Uint(64), 7u64.into());
+assert!(known.insert(DynSolType::Uint(64), 7u64.into()));
 
 let mut rng = Runner::seeded([7; 32]);
 let mut mutator = AbiMutator::new(SpliceMutator::new(&known));

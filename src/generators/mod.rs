@@ -3,15 +3,15 @@
 //! - [`RandomGenerator`] — type-driven uniform / log-uniform / mixed sampler
 //!   with optional dictionary biasing.
 //! - [`EchidnaGenerator`] — Echidna-style weighted-bucket int/uint sampler.
-//! - [`IntGenerator`] / [`UintGenerator`] — leaf samplers used by
-//!   [`IntDistribution::Mixed`] / [`UintDistribution::Mixed`]; reusable when
+//! - [`IntGenerator`] / [`UintGenerator`] — width-agnostic leaf samplers used
+//!   by [`IntDistribution::Mixed`] / [`UintDistribution::Mixed`]; reusable when
 //!   building your own [`Generator`].
 //!
 //! All implementations are optional — bring your own by `impl Generator for
 //! YourThing`. The leaf samplers in [`sampler`] are the reusable building
 //! blocks for the per-type uniform / log-uniform draws.
 
-use crate::{Constraints, Dictionary, Generator, NoDict, Weighted};
+use crate::{Constraints, Dictionary, Generator, NoDict, Weighted, width};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, I256, U256};
 use rand::{Rng, RngCore};
@@ -212,7 +212,7 @@ fn constrained_uint(
     constraints: &Constraints,
     rng: &mut dyn RngCore,
 ) -> U256 {
-    let type_max = uint_max(bits);
+    let type_max = width::uint_max(bits);
     let min = constraints
         .min
         .as_ref()
@@ -236,8 +236,8 @@ fn constrained_int(
     constraints: &Constraints,
     rng: &mut dyn RngCore,
 ) -> I256 {
-    let type_min = int_min(bits);
-    let type_max = int_max(bits);
+    let type_min = width::int_min(bits);
+    let type_max = width::int_max(bits);
     let min = constraints
         .min
         .as_ref()
@@ -324,38 +324,14 @@ fn weighted_int_bounds(
     }
 }
 
-fn uint_max(bits: usize) -> U256 {
-    if bits == 256 {
-        U256::MAX
-    } else {
-        (U256::ONE << bits) - U256::ONE
-    }
-}
-
-fn int_min(bits: usize) -> I256 {
-    if bits == 256 {
-        I256::MIN
-    } else {
-        -I256::from_raw(U256::ONE << (bits - 1))
-    }
-}
-
-fn int_max(bits: usize) -> I256 {
-    if bits == 256 {
-        I256::MAX
-    } else {
-        I256::from_raw((U256::ONE << (bits - 1)) - U256::ONE)
-    }
-}
-
 /// Distribution used by [`RandomGenerator`] for signed integers.
 #[derive(Debug, Clone, Default)]
 pub enum IntDistribution {
     /// Uniform over the full type range. See [`sampler::sample_int`].
     #[default]
     Uniform,
-    /// Log-uniform: pick a bit-width uniformly in `0..=bits`, then a uniform
-    /// value of exactly that width. Each magnitude bucket gets similar mass.
+    /// Log-uniform: pick a bit-width uniformly, then a uniform magnitude below
+    /// that power of two. See [`sampler::sample_int_log_uniform`].
     LogUniform,
     /// Edge cases + caller fixtures + a uniform-by-bit-width random.
     /// Mirrors the legacy foundry `IntStrategy`.
@@ -368,7 +344,7 @@ impl IntDistribution {
         match self {
             Self::Uniform => sampler::sample_int(bits, rng),
             Self::LogUniform => sampler::sample_int_log_uniform(bits, rng),
-            Self::Mixed(g) => g.next(rng),
+            Self::Mixed(g) => g.next(bits, rng),
         }
     }
 }
@@ -379,8 +355,8 @@ pub enum UintDistribution {
     /// Uniform over the full type range. See [`sampler::sample_uint`].
     #[default]
     Uniform,
-    /// Log-uniform: pick a bit-width uniformly in `0..=bits`, then a uniform
-    /// value of exactly that width. Each magnitude bucket gets similar mass.
+    /// Log-uniform: pick a bit-width `b` uniformly in `0..=bits`, then a uniform
+    /// value below `2^b`. See [`sampler::sample_uint_log_uniform`].
     LogUniform,
     /// Edge cases + caller fixtures + a uniform-by-bit-width random.
     /// Mirrors the legacy foundry `UintStrategy`.
@@ -393,7 +369,62 @@ impl UintDistribution {
         match self {
             Self::Uniform => sampler::sample_uint(bits, rng),
             Self::LogUniform => sampler::sample_uint_log_uniform(bits, rng),
-            Self::Mixed(g) => g.next(rng),
+            Self::Mixed(g) => g.next(bits, rng),
+        }
+    }
+}
+
+/// Relative weights of the value sources of [`UintGenerator`] and [`IntGenerator`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixWeights {
+    /// Values within 3 of a boundary of the requested type.
+    pub edge: u32,
+    /// A caller fixture that fits the requested type.
+    pub fixtures: u32,
+    /// A log-uniform value of the requested type.
+    pub random: u32,
+}
+
+impl Default for MixWeights {
+    /// The weights of foundry's `UintStrategy` and `IntStrategy`.
+    fn default() -> Self {
+        Self {
+            edge: 10,
+            fixtures: 40,
+            random: 50,
+        }
+    }
+}
+
+/// The value source a [`MixWeights::pick`] draw selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MixSource {
+    Edge,
+    Fixture,
+    Random,
+}
+
+impl MixWeights {
+    fn assert_valid(self) {
+        let total = self
+            .edge
+            .checked_add(self.fixtures)
+            .and_then(|sum| sum.checked_add(self.random));
+        assert!(
+            total.is_some_and(|total| total > 0),
+            "mixed weights must sum to a nonzero u32"
+        );
+    }
+
+    /// Requires weights that passed [`Self::assert_valid`].
+    fn pick(self, rng: &mut dyn RngCore) -> MixSource {
+        let draw = rng.random_range(0..self.edge + self.fixtures + self.random);
+        if draw < self.edge {
+            MixSource::Edge
+        } else if draw < self.edge + self.fixtures {
+            MixSource::Fixture
+        } else {
+            MixSource::Random
         }
     }
 }

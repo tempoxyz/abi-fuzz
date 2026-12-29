@@ -18,6 +18,7 @@
 //! sources its dictionary from EVM state values (storage slots, push bytes,
 //! event topics, return values) plus harvested source-AST literals.
 
+use crate::conforms;
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 use std::collections::HashMap;
@@ -27,8 +28,8 @@ use std::collections::HashMap;
 /// Implementors return `Some(value)` when they have a value matching `ty` to
 /// suggest, or `None` to defer to random generation / leave a value unchanged.
 ///
-/// The returned [`DynSolValue`] **must** match `ty` per
-/// [`DynSolValue::matches`] — the generator and mutator do not re-check.
+/// The returned [`DynSolValue`] **must** [`conform`](crate::conforms) to
+/// `ty` — the generator and mutator do not re-check.
 pub trait Dictionary: Send + Sync {
     /// Sample a value matching `ty` from the dictionary. Return `None` to fall
     /// through to random generation / no-op mutation.
@@ -86,39 +87,48 @@ impl TokenSet {
         self
     }
 
-    /// Extend this token set from `(type, value)` pairs.
+    /// Extend this token set from `(type, value)` pairs, skipping values that
+    /// do not [`conform`](crate::conforms) to their type.
     pub fn extend(&mut self, it: impl IntoIterator<Item = (DynSolType, DynSolValue)>) -> &mut Self {
         for (ty, value) in it {
-            self.insert(ty, value);
+            // Skipping nonconforming pairs is this method's documented contract.
+            let _ = self.insert(ty, value);
         }
         self
     }
 
     /// Insert one typed token, honoring the per-bucket capacity.
     ///
+    /// Returns `false`, inserting nothing, when `value` does not
+    /// [`conform`](crate::conforms) to `ty`.
+    ///
     /// When a capped bucket is full, replacement proceeds round-robin through
     /// the bucket. This keeps long campaigns from always preserving the oldest
     /// values or always rejecting the newest values.
-    pub fn insert(&mut self, ty: DynSolType, value: DynSolValue) {
-        debug_assert!(value.matches(&ty), "typed token does not match its type");
+    #[must_use]
+    pub fn insert(&mut self, ty: DynSolType, value: DynSolValue) -> bool {
+        if !conforms(&ty, &value) {
+            return false;
+        }
         let bucket = self.buckets.entry(ty.clone()).or_default();
 
         let Some(capacity) = self.capacity else {
             bucket.push(value);
-            return;
+            return true;
         };
         if capacity == 0 {
-            return;
+            return true;
         }
         if bucket.len() < capacity {
             bucket.push(value);
-            return;
+            return true;
         }
 
         let cursor = self.drop_cursor.entry(ty).or_default();
         let index = *cursor % bucket.len();
         bucket[index] = value;
         *cursor = (index + 1) % bucket.len();
+        true
     }
 
     /// Create a checkpoint that can be restored by truncating buckets.
