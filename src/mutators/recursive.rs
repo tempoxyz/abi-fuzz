@@ -9,7 +9,7 @@ use crate::{
     mutators::{
         mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int,
         mutate_string, mutate_uint,
-        seq::{ListMutation, ListMutator, SeqContext, SeqMutator},
+        seq::{DEFAULT_LIST_MUTATION_WEIGHTS, ListMutation, ListMutator, SeqContext, SeqMutator},
     },
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
@@ -21,16 +21,13 @@ pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
 const REGENERATE_ONE_IN: u32 = 8;
 
-/// The default list weights without interleave, which needs a donor.
-const ARRAY_MUTATION_WEIGHTS: &[(ListMutation, u32)] = &[
-    (ListMutation::Splice, 100),
-    (ListMutation::Repeat, 500),
-    (ListMutation::Prefix, 300),
-    (ListMutation::Suffix, 500),
-    (ListMutation::Item, 300),
-    (ListMutation::Swap, 500),
-    (ListMutation::Delete, 500),
-];
+/// The default weights without the trailing interleave, which needs a donor.
+const ARRAY_MUTATION_WEIGHTS: &[(ListMutation, u32)] =
+    DEFAULT_LIST_MUTATION_WEIGHTS.split_last().unwrap().1;
+const _: () = assert!(matches!(
+    DEFAULT_LIST_MUTATION_WEIGHTS.last(),
+    Some((ListMutation::Interleave, _))
+));
 
 /// Mutates one random node of a [`DynSolValue`] tree in place, trying `hook` first at each node.
 ///

@@ -1,4 +1,4 @@
-use super::{ListMutator, SeqEdit, interleave_into, splice_ranges, weighted_pick};
+use super::{ListMutator, SeqEdit, interleave_into, splice_or_skip, weighted_pick};
 use rand::RngCore;
 
 /// Lends a second sequence to a mutation strategy.
@@ -140,30 +140,21 @@ impl ListMutator<'_> {
         let Some(edit) = self.sample(op, input.len(), &mut ctx.rng()) else {
             return Ok(None);
         };
-        match edit {
+        let applied = match edit {
             SeqEdit::Splice | SeqEdit::Interleave => {
                 let mut rng = ctx.rng();
                 let donor = pick(&mut rng)?.filter(|d| !d.is_empty());
                 if edit == SeqEdit::Splice {
-                    let Some((head, tail)) =
-                        splice_ranges(input.len(), donor.map(<[_]>::len), &mut rng)
-                    else {
-                        return Ok(None);
-                    };
-                    *input = [&input[head], &donor.unwrap_or(input)[tail]].concat();
-                } else if !donor.is_some_and(|donor| interleave_into(input, donor, &mut rng)) {
-                    return Ok(None);
+                    splice_or_skip(input, donor, &mut rng)
+                        .map(|out| *input = out)
+                        .is_some()
+                } else {
+                    donor.is_some_and(|donor| interleave_into(input, donor, &mut rng))
                 }
             }
-            SeqEdit::Item(i) => {
-                if !Local::Item(i).mutate_sequence(input, ctx)? {
-                    return Ok(None);
-                }
-            }
+            SeqEdit::Item(i) => Local::Item(i).mutate_sequence(input, ctx)?,
             SeqEdit::Replace(ref range) if range.len() == 1 => {
-                if !Local::Replace(range.start).mutate_sequence(input, ctx)? {
-                    return Ok(None);
-                }
+                Local::Replace(range.start).mutate_sequence(input, ctx)?
             }
             SeqEdit::Replace(ref range) => {
                 // Keep the original tail for rollback while the prefix grows in place.
@@ -177,9 +168,13 @@ impl ListMutator<'_> {
                     }
                 }
                 input.extend(tail.into_iter().skip(range.len()));
+                true
             }
-            SeqEdit::Structural(edit) => edit.apply(input),
-        }
-        Ok(Some(edit))
+            SeqEdit::Structural(edit) => {
+                edit.apply(input);
+                true
+            }
+        };
+        Ok(applied.then_some(edit))
     }
 }

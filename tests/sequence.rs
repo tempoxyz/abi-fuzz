@@ -12,10 +12,7 @@ use rand::{
 };
 use test_case::test_case;
 
-const FAILING_POOL: Pool = Pool {
-    calls: 0,
-    donor: Err("lookup"),
-};
+const FAILING_POOL: Pool = pool(Err("lookup"));
 
 struct Worker {
     rng: Runner,
@@ -131,6 +128,10 @@ struct Pool {
     donor: Result<Option<&'static [usize]>, &'static str>,
 }
 
+const fn pool(donor: Result<Option<&'static [usize]>, &'static str>) -> Pool {
+    Pool { calls: 0, donor }
+}
+
 impl DonorPool<usize> for Pool {
     type Error = &'static str;
 
@@ -142,10 +143,7 @@ impl DonorPool<usize> for Pool {
 
 #[test]
 fn splices_reach_the_last_item_of_both_sides() {
-    let mut pool = Pool {
-        calls: 0,
-        donor: Ok(Some(&[7, 8, 9])),
-    };
+    let mut pool = pool(Ok(Some(&[7, 8, 9])));
     let mut strategy = Corpus {
         list: ListMutator::new(&[(Splice, 1)]),
         donors: &mut pool,
@@ -180,10 +178,7 @@ fn edits_that_reproduce_the_input_are_skipped(
     donor: Option<&'static [usize]>,
     original: &[usize],
 ) {
-    let mut pool = Pool {
-        calls: 0,
-        donor: Ok(donor),
-    };
+    let mut pool = pool(Ok(donor));
     let weights = [(op, 1)];
     let mut strategy = Corpus {
         list: ListMutator::new(&weights),
@@ -240,7 +235,7 @@ fn structural_edits_retain_origins_without_a_lookup() {
 #[test]
 fn crossovers_propagate_lookup_errors_and_handle_missing_donors() {
     let mut worker = Worker::new(0, vec![]);
-    for op in [Splice, Interleave] {
+    for (op, hit) in [(Splice, SeqEdit::Splice), (Interleave, SeqEdit::Interleave)] {
         let weights = [(op, 1)];
         let mut pool = FAILING_POOL;
         let mut strategy = Corpus {
@@ -272,12 +267,7 @@ fn crossovers_propagate_lookup_errors_and_handle_missing_donors() {
                 .unwrap();
             let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
             let skipped = op == Interleave && donor.is_none_or(<[_]>::is_empty);
-            assert!(matches!(
-                (op, edit, skipped),
-                (Splice, Some(SeqEdit::Splice), false)
-                    | (Interleave, Some(SeqEdit::Interleave), false)
-                    | (Interleave, None, true)
-            ));
+            assert_eq!(edit, (!skipped).then(|| hit.clone()));
             assert_eq!(expected.is_none(), skipped);
             assert_eq!(input, expected.map_or(vec![1, 2, 3], |result| result.list));
             assert_eq!(worker.rng.next_u64(), control.next_u64());

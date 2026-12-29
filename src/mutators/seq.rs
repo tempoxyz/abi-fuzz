@@ -165,12 +165,12 @@ pub enum SeqEdit {
 pub const DEFAULT_LIST_MUTATION_WEIGHTS: &[(ListMutation, u32)] = &[
     (ListMutation::Splice, 100),
     (ListMutation::Repeat, 500),
-    (ListMutation::Interleave, 100),
     (ListMutation::Prefix, 300),
     (ListMutation::Suffix, 500),
     (ListMutation::Item, 300),
     (ListMutation::Swap, 500),
     (ListMutation::Delete, 500),
+    (ListMutation::Interleave, 100),
 ];
 
 /// Result of mutating a list.
@@ -261,29 +261,20 @@ impl<'a> ListMutator<'a> {
             return Ok(None);
         };
         let donor = donor.filter(|d| !d.is_empty());
-        Ok(Some(match edit {
-            SeqEdit::Splice => {
-                let Some((head, tail)) = splice_ranges(list.len(), donor.map(<[_]>::len), rng)
-                else {
-                    return Ok(None);
-                };
-                [&list[head], &donor.unwrap_or(list)[tail]].concat()
-            }
-            SeqEdit::Interleave => {
+        Ok(match edit {
+            SeqEdit::Splice => splice_or_skip(list, donor, rng),
+            SeqEdit::Interleave => donor.and_then(|donor| {
                 let mut out = list.to_vec();
-                if !donor.is_some_and(|donor| interleave_into(&mut out, donor, rng)) {
-                    return Ok(None);
-                }
-                out
-            }
-            SeqEdit::Replace(range) => replace(list, range, rng, fresh)?,
+                interleave_into(&mut out, donor, rng).then_some(out)
+            }),
+            SeqEdit::Replace(range) => Some(replace(list, range, rng, fresh)?),
             SeqEdit::Item(i) => {
                 let mut out = list.to_vec();
                 mutate_item(&mut out[i], rng)?;
-                out
+                Some(out)
             }
-            SeqEdit::Structural(edit) => edit.applied(list),
-        }))
+            SeqEdit::Structural(edit) => Some(edit.applied(list)),
+        })
     }
 
     fn sample(&self, op: ListMutation, len: usize, rng: &mut dyn RngCore) -> Option<SeqEdit> {
@@ -378,20 +369,21 @@ fn random_range(len: usize, rng: &mut dyn RngCore) -> Range<usize> {
     start..end
 }
 
-/// Splice ranges of a nonempty list and its donor, or `None` if a self-splice
-/// (`donor_len` is `None`) would reproduce the list.
-fn splice_ranges(
-    len: usize,
-    donor_len: Option<usize>,
+/// Splice a nonempty list with `donor`, or with itself if `None`. Returns `None` if
+/// a self-splice reproduces the list.
+fn splice_or_skip<T: Clone>(
+    list: &[T],
+    donor: Option<&[T]>,
     rng: &mut dyn RngCore,
-) -> Option<(Range<usize>, Range<usize>)> {
-    let head = random_range(len, rng);
-    let tail = random_range(donor_len.unwrap_or(len), rng);
-    let reproduces = donor_len.is_none()
-        && head.len() + tail.len() == len
+) -> Option<Vec<T>> {
+    let source = donor.unwrap_or(list);
+    let head = random_range(list.len(), rng);
+    let tail = random_range(source.len(), rng);
+    let reproduces = donor.is_none()
+        && head.len() + tail.len() == list.len()
         && (head.is_empty() || head.start == 0)
         && (tail.is_empty() || tail.start == head.len());
-    (!reproduces).then_some((head, tail))
+    (!reproduces).then(|| [&list[head], &source[tail]].concat())
 }
 
 /// Keep each item or take the donor's at its position, truncating to the donor's
