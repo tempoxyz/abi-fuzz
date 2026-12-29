@@ -1,6 +1,6 @@
 //! Deterministic candidates for replay-based counterexample minimization.
 
-use std::{iter, ops::Range};
+use std::{collections::HashSet, hash::Hash, iter, ops::Range};
 
 /// Ranges to delete from a sequence of `len` items, largest first.
 ///
@@ -29,6 +29,66 @@ pub fn deletions(len: usize) -> impl Iterator<Item = Range<usize>> {
                 .step_by(width)
                 .map(move |start| start..start + width)
         })
+}
+
+/// 1-pass backward def-use causal slice ending at `target`.
+///
+/// Seeds the needed key set with the read keys of `target` plus `extra_roots`
+/// (such as keys read by an invariant check), then walks backwards through
+/// `0..target`. Each step whose write keys intersect the needed set is kept:
+/// its written keys are removed (pure overwrites kill earlier writers) and its
+/// read keys are inserted (read-modify-write preserves earlier writers).
+///
+/// Callers should pass empty write sets for reverted or no-effect steps.
+/// Returns kept step indices in ascending order, always including `target` when
+/// `target` is in bounds and empty otherwise.
+///
+/// ```
+/// use abi_fuzz::shrink::causal_slice;
+///
+/// let steps: &[(&[u8], &[u8])] = &[
+///     (&[], &[1]),
+///     (&[], &[2]),
+///     (&[1], &[3]),
+///     (&[3], &[]),
+/// ];
+/// assert_eq!(causal_slice(steps.iter().copied(), 3, []), [0, 2, 3]);
+/// ```
+pub fn causal_slice<K, R, W, I, E>(steps: I, target: usize, extra_roots: E) -> Vec<usize>
+where
+    K: Eq + Hash,
+    R: IntoIterator<Item = K>,
+    W: IntoIterator<Item = K>,
+    I: IntoIterator<Item = (R, W)>,
+    I::IntoIter: DoubleEndedIterator + ExactSizeIterator,
+    E: IntoIterator<Item = K>,
+{
+    let mut iter = steps.into_iter();
+    let len = iter.len();
+    if target >= len {
+        return Vec::new();
+    }
+    let Some((target_reads, _)) = iter.nth_back(len - 1 - target) else {
+        return Vec::new();
+    };
+    let mut needed: HashSet<K> = target_reads.into_iter().chain(extra_roots).collect();
+    let mut kept = vec![target];
+    let mut i = target;
+    while let Some((reads, writes)) = iter.next_back() {
+        i -= 1;
+        if needed.is_empty() {
+            break;
+        }
+        if writes
+            .into_iter()
+            .fold(false, |hit, k| needed.remove(&k) | hit)
+        {
+            kept.push(i);
+            needed.extend(reads);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 #[cfg(test)]
@@ -65,5 +125,71 @@ mod tests {
                 .eq([0..5, 5..10, 0..2, 2..4, 4..6, 6..8, 8..10])
         );
         assert!(cuts.eq((0..11).map(|i| i..i + 1)));
+    }
+
+    #[test]
+    fn causal_slice_cases() {
+        type Step<'a> = (&'a [u8], &'a [u8]);
+        type Case<'a> = (&'a str, &'a [Step<'a>], usize, &'a [u8], &'a [usize]);
+        let cases: &[Case<'_>] = &[
+            ("empty", &[], 0, &[], &[]),
+            ("out_of_bounds", &[(&[1], &[2])], 1, &[], &[]),
+            ("single_step", &[(&[1], &[2])], 0, &[], &[0]),
+            ("target_no_reads", &[(&[], &[1]), (&[], &[])], 1, &[], &[1]),
+            (
+                "transitive_drops_unrelated",
+                &[
+                    (&[], &[1]),
+                    (&[], &[9]),
+                    (&[1], &[2]),
+                    (&[9], &[8]),
+                    (&[2], &[]),
+                    (&[2], &[1]),
+                ],
+                4,
+                &[],
+                &[0, 2, 4],
+            ),
+            (
+                "pure_overwrite_kills_earlier_writer",
+                &[(&[], &[1]), (&[], &[1]), (&[1], &[])],
+                2,
+                &[],
+                &[1, 2],
+            ),
+            (
+                "read_modify_write_keeps_earlier_writer",
+                &[(&[], &[1]), (&[1], &[1]), (&[1], &[])],
+                2,
+                &[],
+                &[0, 1, 2],
+            ),
+            (
+                "partial_overwrite_keeps_earlier_for_other_key",
+                &[(&[], &[1, 2]), (&[], &[1]), (&[1, 2], &[])],
+                2,
+                &[],
+                &[0, 1, 2],
+            ),
+            (
+                "empty_writes_skipped",
+                &[(&[], &[1]), (&[1], &[]), (&[1], &[])],
+                2,
+                &[],
+                &[0, 2],
+            ),
+            (
+                "extra_roots_pulls_in_invariant_writer",
+                &[(&[], &[1]), (&[], &[2]), (&[1], &[])],
+                2,
+                &[2],
+                &[0, 1, 2],
+            ),
+        ];
+
+        for &(name, steps, target, roots, expected) in cases {
+            let actual = causal_slice(steps.iter().copied(), target, roots);
+            assert_eq!(actual, expected, "case {name}");
+        }
     }
 }
