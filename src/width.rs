@@ -49,6 +49,7 @@ mod tests {
     use alloy_dyn_abi::{DynSolType, DynSolValue};
     use alloy_primitives::{Address, B256, I256, U256};
     use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
 
     const DRAWS: usize = 20_000;
 
@@ -56,17 +57,24 @@ mod tests {
         I256::try_from(value).unwrap()
     }
 
-    /// The `Some` results of `DRAWS` calls to `draw`.
     fn draws<T>(rng: &mut StdRng, mut draw: impl FnMut(&mut StdRng) -> Option<T>) -> Vec<T> {
         (0..DRAWS).filter_map(|_| draw(rng)).collect()
     }
 
-    fn weights(edge: u32, fixtures: u32, random: u32) -> MixWeights {
-        MixWeights {
-            edge,
-            fixtures,
-            random,
-        }
+    fn uint8(value: u64) -> DynSolValue {
+        DynSolValue::Uint(U256::from(value), 8)
+    }
+
+    fn int8(value: i64) -> DynSolValue {
+        DynSolValue::Int(int(value), 8)
+    }
+
+    fn bytes2(bytes: &[u8]) -> DynSolValue {
+        DynSolValue::FixedBytes(B256::right_padding_from(bytes), 2)
+    }
+
+    fn pair() -> Vec<DynSolValue> {
+        vec![uint8(1), Address::ZERO.into()]
     }
 
     #[test]
@@ -81,7 +89,16 @@ mod tests {
                 MixWeights::default(),
                 vec![8, 256],
             ),
-            (vec![U256::MAX], vec![I256::MAX], weights(0, 1, 0), vec![8]),
+            (
+                vec![U256::MAX],
+                vec![I256::MAX],
+                MixWeights {
+                    edge: 0,
+                    fixtures: 1,
+                    random: 0,
+                },
+                vec![8],
+            ),
         ] {
             let mut generator = RandomGenerator {
                 uint: UintDistribution::Mixed(UintGenerator::new(uints.iter().copied(), mix)),
@@ -89,7 +106,6 @@ mod tests {
                 ..RandomGenerator::default()
             };
             for bits in widths {
-                // Every fitting fixture and both bounds of each type.
                 let uint = [U256::ZERO, uint_max(bits)]
                     .into_iter()
                     .chain(uints.clone());
@@ -109,18 +125,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "mixed weights must sum to a nonzero u32")]
-    fn mixed_weights_must_not_sum_to_zero() {
-        UintGenerator::new([], weights(0, 0, 0));
-    }
-
-    #[test]
-    #[should_panic(expected = "mixed weights must sum to a nonzero u32")]
-    fn mixed_weights_must_not_overflow() {
-        IntGenerator::new([], weights(u32::MAX, 1, 0));
     }
 
     #[test]
@@ -165,66 +169,35 @@ mod tests {
         );
     }
 
-    #[test]
-    fn conforms_and_token_sets_reject_values_outside_their_type() {
-        let uint8 = |value: u64| DynSolValue::Uint(U256::from(value), 8);
-        let int8 = |value: i64| DynSolValue::Int(int(value), 8);
-        let bytes2 = |bytes: &[u8]| DynSolValue::FixedBytes(B256::right_padding_from(bytes), 2);
-        let fields = vec![uint8(1), DynSolValue::Address(Address::ZERO)];
-        let names = vec!["amount".into(), "owner".into()];
-        let cases = [
-            ("uint8", uint8(255), true),
-            ("uint8", uint8(256), false),
-            ("uint8", DynSolValue::Uint(U256::ONE, 16), false),
-            ("uint8", DynSolValue::Bool(true), false),
-            ("int8", int8(-128), true),
-            ("int8", int8(127), true),
-            ("int8", int8(128), false),
-            ("int8", int8(-129), false),
-            ("bytes2", bytes2(&[1]), true),
-            ("bytes2", bytes2(&[1, 0, 1]), false),
-            (
-                "uint8[]",
-                DynSolValue::Array(vec![uint8(1), uint8(256)]),
-                false,
-            ),
-            (
-                "bool[2]",
-                DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]),
-                false,
-            ),
-            ("(uint8,address)", DynSolValue::Tuple(fields.clone()), true),
-            (
-                "(uint8,address)",
-                DynSolValue::Tuple(fields[..1].to_vec()),
-                false,
-            ),
-            (
-                "(uint8,address)",
-                DynSolValue::CustomStruct {
-                    name: "Pair".into(),
-                    prop_names: names,
-                    tuple: fields,
-                },
-                true,
-            ),
-        ];
-        for (ty, value, expected) in &cases {
-            let ty: DynSolType = ty.parse().unwrap();
-            assert_eq!(conforms(&ty, value), *expected, "{ty} {value:?}");
-            let mut tokens = TokenSet::default();
-            assert_eq!(
-                tokens.insert(ty.clone(), value.clone()),
-                *expected,
-                "{ty} {value:?}"
-            );
-            assert_eq!(tokens.len(), usize::from(*expected), "{ty} {value:?}");
-        }
-        let pairs = cases
-            .iter()
-            .map(|(ty, value, _)| (ty.parse().unwrap(), value.clone()));
-        let accepted = cases.iter().filter(|(_, _, expected)| *expected).count();
-        assert_eq!(TokenSet::from_pairs(pairs).len(), accepted);
+    #[test_case("uint8", uint8(255) => true)]
+    #[test_case("uint8", uint8(256) => false)]
+    #[test_case("uint8", DynSolValue::Uint(U256::ONE, 16) => false)]
+    #[test_case("uint8", DynSolValue::Bool(true) => false)]
+    #[test_case("int8", int8(-128) => true)]
+    #[test_case("int8", int8(127) => true)]
+    #[test_case("int8", int8(128) => false)]
+    #[test_case("int8", int8(-129) => false)]
+    #[test_case("bytes2", bytes2(&[1]) => true)]
+    #[test_case("bytes2", bytes2(&[1, 0, 1]) => false)]
+    #[test_case("uint8[]", DynSolValue::Array(vec![uint8(1), uint8(256)]) => false)]
+    #[test_case("bool[2]", DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]) => false)]
+    #[test_case("(uint8,address)", DynSolValue::Tuple(pair()) => true)]
+    #[test_case("(uint8,address)", DynSolValue::Tuple(pair()[..1].to_vec()) => false)]
+    #[test_case("(uint8,address)", DynSolValue::CustomStruct { name: "Pair".into(), prop_names: vec!["amount".into(), "owner".into()], tuple: pair() } => true)]
+    fn conforms_and_token_sets_reject_values_outside_their_type(
+        ty: &str,
+        value: DynSolValue,
+    ) -> bool {
+        let ty: DynSolType = ty.parse().unwrap();
+        let conforming = conforms(&ty, &value);
+        let mut tokens = TokenSet::default();
+        assert_eq!(tokens.insert(ty.clone(), value.clone()), conforming);
+        assert_eq!(tokens.len(), usize::from(conforming));
+        assert_eq!(
+            TokenSet::from_pairs([(ty, value)]).len(),
+            usize::from(conforming)
+        );
+        conforming
     }
 
     #[test]

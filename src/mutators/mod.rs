@@ -46,7 +46,7 @@ pub use splice::SpliceMutator;
 pub struct ScheduledMutator {
     /// Inner mutators (boxed so different concrete types can be mixed).
     pub stages: Vec<Box<dyn Mutator>>,
-    /// Inclusive range of how many mutations to apply per call.
+    /// Inclusive range of how many mutations to apply per call; must be non-empty.
     pub rounds: RangeInclusive<u32>,
 }
 

@@ -1,471 +1,113 @@
-//! LibAFL-style typed `Tokens` dictionary for `abi-fuzz`.
+//! Echidna-style constant expansion as a [`Dictionary`] decorator.
 //!
-//! Demonstrates four downstream pieces the core library deliberately leaves
-//! out:
-//!
-//! 1. [`Tokens`] — LibAFL `Tokens` analog, a typed in-memory token map.
-//! 2. [`TokensDict`] — adapter that turns any [`Tokens`] into an
-//!    [`abi_fuzz::Dictionary`] for [`RandomGenerator`] / [`SpliceMutator`].
-//! 3. [`TokenReplace`] / [`TokenInsert`] — leaf-replace and array/bytes
-//!    insert mutators backed by the same dictionary (LibAFL "extras" stage).
-//! 4. [`NeighborhoodExpander`] — Echidna `enhanceConstants` decorator that
-//!    expands every numeric token to `n ± k` (`k = 1..=3`) at every uint/int
-//!    width and every bytes/string token to its zero-padded `bytesN`
-//!    variants.
+//! [`NeighborhoodExpander`] wraps a dictionary of harvested constants, such as a [`TokenSet`],
+//! and widens it the way Echidna's `enhanceConstants` does: an integer constant `n` is also
+//! offered as `n ± 1..=3` at every width it fits, and a `bytes` or `string` constant as a
+//! zero-padded `bytesN`. Integer constants are kept as `uint256` and `int256` words.
 //!
 //! Run: `cargo run --example tokens`.
 
 use abi_fuzz::{
-    Dictionary, Generator, Mutator,
-    generators::RandomGenerator,
-    mutators::{ScheduledMutator, SpliceMutator},
+    Dictionary, Generator, Mutator, TokenSet, conforms,
+    generators::{IntDistribution, RandomGenerator, UintDistribution},
+    mutators::{NoHook, RecursiveMutator, ScheduledMutator, SpliceMutator},
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, B256, I256, U256};
-use rand::{
-    Rng, RngCore, SeedableRng,
-    seq::{IndexedRandom, IteratorRandom},
-};
+use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha12Rng;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-// ---------------------------------------------------------------------------
-// 1. Tokens — typed in-memory dictionary
-// ---------------------------------------------------------------------------
+/// Offers the constants of its dictionary, and on a miss a value derived from a related one.
+pub struct NeighborhoodExpander<D>(pub D);
 
-/// LibAFL-style typed token container.
-///
-/// Implementors hand out values matching a [`DynSolType`]. Distinct from the
-/// core [`Dictionary`] trait: a `Tokens` impl owns the storage and exposes
-/// bulk insert/iteration; a `Dictionary` is the read-only oracle the
-/// generator/mutator consults.
-pub trait Tokens: Send + Sync {
-    /// Sample a uniformly random token of the given type, or `None` if the
-    /// container has no token for `ty`.
-    fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue>;
-}
-
-/// `HashMap<DynSolType, Vec<DynSolValue>>`-backed [`Tokens`].
-///
-/// Mirrors LibAFL's `Tokens`: every key holds an ordered, deduplicated set of
-/// values. Insertion preserves insertion order so callers can favour earlier
-/// entries deterministically when needed.
-#[derive(Debug, Default, Clone)]
-pub struct InMemoryTokens {
-    by_type: HashMap<DynSolType, Vec<DynSolValue>>,
-}
-
-impl InMemoryTokens {
-    /// Empty container.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Insert a token. No-op if the value's runtime type does not match `ty`
-    /// or if the same value is already present.
-    pub fn insert(&mut self, ty: DynSolType, value: DynSolValue) {
-        if !value.matches(&ty) {
-            return;
-        }
-        let bucket = self.by_type.entry(ty).or_default();
-        if !bucket.iter().any(|v| v == &value) {
-            bucket.push(value);
-        }
-    }
-
-    /// Total token count across all types.
-    pub fn len(&self) -> usize {
-        self.by_type.values().map(Vec::len).sum()
-    }
-
-    /// True iff no tokens are stored.
-    pub fn is_empty(&self) -> bool {
-        self.by_type.values().all(Vec::is_empty)
-    }
-
-    /// Iterate `(type, value)` pairs in insertion order per type.
-    pub fn iter(&self) -> impl Iterator<Item = (&DynSolType, &DynSolValue)> {
-        self.by_type
-            .iter()
-            .flat_map(|(ty, vs)| vs.iter().map(move |v| (ty, v)))
-    }
-}
-
-impl Tokens for InMemoryTokens {
+impl<D: Dictionary> Dictionary for NeighborhoodExpander<D> {
     fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        let bucket = self.by_type.get(ty)?;
-        if bucket.is_empty() {
-            return None;
-        }
-        Some(bucket[rng.random_range(0..bucket.len())].clone())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 2. Tokens → Dictionary adapter
-// ---------------------------------------------------------------------------
-
-/// Adapter exposing any [`Tokens`] as an [`abi_fuzz::Dictionary`].
-///
-/// Used to plug a token container into [`RandomGenerator::dict`] (leaf bias)
-/// and [`SpliceMutator::new`] (subtree splice).
-pub struct TokensDict<T: Tokens>(pub T);
-
-impl<T: Tokens> Dictionary for TokensDict<T> {
-    fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        self.0.sample(ty, rng)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 3a. TokenReplace — pick a leaf node, swap with a same-typed token
-// ---------------------------------------------------------------------------
-
-/// Replace a uniformly random *leaf* node in the input value with a same-typed
-/// token from the dictionary.
-///
-/// Differs from [`SpliceMutator`] in two ways:
-/// * Only **leaves** are eligible (not inner tuple/array/struct nodes), so
-///   the replacement is always a verbatim token rather than a synthesized
-///   subtree.
-/// * Leaves the input untouched and returns `false` when the dictionary has
-///   nothing for the chosen leaf's type.
-pub struct TokenReplace<D: Dictionary> {
-    dict: D,
-}
-
-impl<D: Dictionary> TokenReplace<D> {
-    /// Build a `TokenReplace` mutator backed by `dict`.
-    pub fn new(dict: D) -> Self {
-        Self { dict }
-    }
-}
-
-impl<D: Dictionary> Mutator for TokenReplace<D> {
-    fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
-        let mut leaves = Vec::new();
-        let is_leaf = |v: &DynSolValue| children(v).is_none();
-        collect_paths(value, is_leaf, &mut Vec::new(), &mut leaves);
-        let Some(path) = leaves.choose(rng) else {
-            return false;
-        };
-        let leaf = node_at_mut(value, path).expect("leaf path resolves");
-        let leaf_ty = leaf.as_type().expect("leaves have a type");
-        let Some(replacement) = self.dict.sample(&leaf_ty, rng) else {
-            return false;
-        };
-        *leaf = replacement;
-        true
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 3b. TokenInsert — pick a list-shaped node, insert a same-typed token element
-// ---------------------------------------------------------------------------
-
-/// Insert a token element into a uniformly random `Array` / `Bytes` / `String`
-/// node in the input value.
-///
-/// * For `Array`, the inserted value matches the type of the array's first
-///   element. An empty array or a dictionary miss leaves the input untouched
-///   and returns `false`.
-/// * For `Bytes` / `String`, the inserted byte comes from a `bytes1` token, or
-///   is random when there is none. Strings only get ASCII characters.
-pub struct TokenInsert<D: Dictionary> {
-    dict: D,
-}
-
-impl<D: Dictionary> TokenInsert<D> {
-    /// Build a `TokenInsert` mutator backed by `dict`.
-    pub fn new(dict: D) -> Self {
-        Self { dict }
-    }
-}
-
-impl<D: Dictionary> Mutator for TokenInsert<D> {
-    fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
-        let mut sites = Vec::new();
-        let insertable = |v: &DynSolValue| {
-            matches!(
-                v,
-                DynSolValue::Array(_) | DynSolValue::Bytes(_) | DynSolValue::String(_)
-            )
-        };
-        collect_paths(value, insertable, &mut Vec::new(), &mut sites);
-        let Some(path) = sites.choose(rng) else {
-            return false;
-        };
-        let byte_token = |rng: &mut dyn RngCore| {
-            self.dict
-                .sample(&DynSolType::FixedBytes(1), rng)
-                .and_then(|token| token.as_fixed_bytes().map(|(bytes, _)| bytes[0]))
-        };
-        match node_at_mut(value, path).expect("insertable path resolves") {
-            DynSolValue::Array(cs) => {
-                let Some(elem) = cs
-                    .first()
-                    .and_then(DynSolValue::as_type)
-                    .and_then(|elem_ty| self.dict.sample(&elem_ty, rng))
-                else {
-                    return false;
-                };
-                cs.insert(rng.random_range(0..=cs.len()), elem);
-            }
-            DynSolValue::Bytes(bs) => {
-                let byte = byte_token(rng).unwrap_or_else(|| rng.random());
-                bs.insert(rng.random_range(0..=bs.len()), byte);
-            }
-            DynSolValue::String(s) => {
-                let c = byte_token(rng)
-                    .map(|b| if b.is_ascii() { char::from(b) } else { 'a' })
-                    .unwrap_or_else(|| char::from(rng.random_range(b'a'..=b'z')));
-                let pos = (0..=s.len())
-                    .filter(|&i| s.is_char_boundary(i))
-                    .choose(rng)
-                    .unwrap_or_default();
-                s.insert(pos, c);
-            }
-            _ => return false,
-        }
-        true
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 4. NeighborhoodExpander — Echidna `enhanceConstants`
-// ---------------------------------------------------------------------------
-
-/// Decorator that wraps a base [`Tokens`] with Echidna-style constant
-/// expansion:
-///
-/// * Every harvested `uint*`/`int*` `n` is also offered as `n ± k` for
-///   `k ∈ 1..=3`, replicated at every standard width (8, 16, 32, 64, 128,
-///   256), saturating on overflow.
-/// * Every harvested `bytes`/`string` is also offered as zero-padded
-///   `bytesN` for `N ∈ {1, 2, 4, 8, 16, 20, 32}` whenever its length fits.
-///
-/// Generation is **lazy**: nothing is materialized up-front. On a
-/// `sample(ty, rng)` call we either delegate to the base for an exact-type
-/// hit or compose a value on demand from the base's neighborhood.
-pub struct NeighborhoodExpander<T: Tokens> {
-    base: T,
-}
-
-impl<T: Tokens> NeighborhoodExpander<T> {
-    /// Wrap `base` with neighborhood expansion.
-    pub fn new(base: T) -> Self {
-        Self { base }
-    }
-
-    fn expand_uint(&self, bits: usize, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        // Consult the base for any uint of any standard width and rebucket.
-        let seed = self.any_uint(rng)?;
-        let delta = rng.random_range(0..=3u8);
-        let signed_delta = if rng.random::<bool>() {
-            delta as i32
-        } else {
-            -(delta as i32)
-        };
-        let candidate = if signed_delta >= 0 {
-            seed.saturating_add(U256::from(signed_delta as u64))
-        } else {
-            seed.saturating_sub(U256::from((-signed_delta) as u64))
-        };
-        let mask = if bits == 256 {
-            U256::MAX
-        } else {
-            (U256::ONE << bits) - U256::ONE
-        };
-        Some(DynSolValue::Uint(candidate & mask, bits))
-    }
-
-    fn expand_int(&self, bits: usize, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        let seed = self.any_int(rng)?;
-        let delta = I256::try_from(rng.random_range(0..=3i64)).ok()?;
-        let candidate = if rng.random::<bool>() {
-            seed.saturating_add(delta)
-        } else {
-            seed.saturating_sub(delta)
-        };
-        Some(DynSolValue::Int(candidate, bits))
-    }
-
-    fn expand_fixed_bytes(&self, n: usize, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        // Look for a `bytes`/`string` token and zero-pad on the right to width
-        // `n`. Truncates if the seed is longer than `n`.
-        let seed = self.any_bytes(rng)?;
-        let mut buf = [0u8; 32];
-        let copy_len = seed.len().min(n);
-        buf[..copy_len].copy_from_slice(&seed[..copy_len]);
-        Some(DynSolValue::FixedBytes(B256::from(buf), n))
-    }
-
-    fn any_uint(&self, rng: &mut dyn RngCore) -> Option<U256> {
-        for bits in [256usize, 128, 64, 32, 16, 8] {
-            if let Some(DynSolValue::Uint(v, _)) = self.base.sample(&DynSolType::Uint(bits), rng) {
-                return Some(v);
-            }
-        }
-        None
-    }
-
-    fn any_int(&self, rng: &mut dyn RngCore) -> Option<I256> {
-        for bits in [256usize, 128, 64, 32, 16, 8] {
-            if let Some(DynSolValue::Int(v, _)) = self.base.sample(&DynSolType::Int(bits), rng) {
-                return Some(v);
-            }
-        }
-        None
-    }
-
-    fn any_bytes(&self, rng: &mut dyn RngCore) -> Option<Vec<u8>> {
-        if let Some(DynSolValue::Bytes(b)) = self.base.sample(&DynSolType::Bytes, rng) {
-            return Some(b);
-        }
-        if let Some(DynSolValue::String(s)) = self.base.sample(&DynSolType::String, rng) {
-            return Some(s.into_bytes());
-        }
-        None
-    }
-}
-
-impl<T: Tokens> Tokens for NeighborhoodExpander<T> {
-    fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        // 1. Exact-type hit on the base wins (cheapest, deterministic).
-        if let Some(hit) = self.base.sample(ty, rng) {
+        if let Some(hit) = self.0.sample(ty, rng) {
             return Some(hit);
         }
-        // 2. Expand from a related seed.
-        match ty {
-            DynSolType::Uint(bits) => self.expand_uint(*bits, rng),
-            DynSolType::Int(bits) => self.expand_int(*bits, rng),
-            DynSolType::FixedBytes(n) => self.expand_fixed_bytes(*n, rng),
-            _ => None,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// internal helpers — leaf / insertable site enumeration & in-place edits
-// ---------------------------------------------------------------------------
-
-/// Path into a `DynSolValue`: each element is the index into the parent's
-/// child list (`Tuple`/`Array`/`FixedArray`/`CustomStruct`).
-type Path = Vec<usize>;
-
-fn children(v: &DynSolValue) -> Option<&[DynSolValue]> {
-    match v {
-        DynSolValue::Tuple(c) | DynSolValue::Array(c) | DynSolValue::FixedArray(c) => Some(c),
-        DynSolValue::CustomStruct { tuple, .. } => Some(tuple),
-        _ => None,
-    }
-}
-
-/// Appends to `out` the path of every node of `v`, at path `here`, that `select` accepts.
-fn collect_paths(
-    v: &DynSolValue,
-    select: fn(&DynSolValue) -> bool,
-    here: &mut Path,
-    out: &mut Vec<Path>,
-) {
-    if select(v) {
-        out.push(here.clone());
-    }
-    for (i, child) in children(v).into_iter().flatten().enumerate() {
-        here.push(i);
-        collect_paths(child, select, here, out);
-        here.pop();
-    }
-}
-
-fn node_at_mut<'a>(mut v: &'a mut DynSolValue, path: &[usize]) -> Option<&'a mut DynSolValue> {
-    for &i in path {
-        v = match v {
-            DynSolValue::Tuple(cs) | DynSolValue::Array(cs) | DynSolValue::FixedArray(cs) => {
-                cs.get_mut(i)?
+        let delta = U256::from(rng.random_range(1..=3u8));
+        let value = match *ty {
+            DynSolType::Uint(bits) => {
+                let seed = self.0.sample(&DynSolType::Uint(256), rng)?.as_uint()?.0;
+                let near = if rng.random() {
+                    seed.saturating_add(delta)
+                } else {
+                    seed.saturating_sub(delta)
+                };
+                DynSolValue::Uint(near, bits)
             }
-            DynSolValue::CustomStruct { tuple, .. } => tuple.get_mut(i)?,
+            DynSolType::Int(bits) => {
+                let seed = self.0.sample(&DynSolType::Int(256), rng)?.as_int()?.0;
+                let delta = I256::from_raw(delta);
+                let near = if rng.random() {
+                    seed.saturating_add(delta)
+                } else {
+                    seed.saturating_sub(delta)
+                };
+                DynSolValue::Int(near, bits)
+            }
+            DynSolType::FixedBytes(len) => {
+                let seed = self
+                    .0
+                    .sample(&DynSolType::Bytes, rng)
+                    .or_else(|| self.0.sample(&DynSolType::String, rng))?;
+                let bytes = seed.as_bytes().or(seed.as_str().map(str::as_bytes))?;
+                DynSolValue::FixedBytes(
+                    B256::right_padding_from(&bytes[..bytes.len().min(len)]),
+                    len,
+                )
+            }
             _ => return None,
         };
+        // Constants too wide for the requested type are skipped.
+        conforms(ty, &value).then_some(value)
     }
-    Some(v)
 }
 
-// ---------------------------------------------------------------------------
-// Demo
-// ---------------------------------------------------------------------------
-
 fn main() {
-    // 1. Build a token dictionary with a couple of "interesting" leaves.
-    let mut tokens = InMemoryTokens::new();
-    tokens.insert(
-        DynSolType::Uint(256),
-        DynSolValue::Uint(U256::from(1_000u64), 256),
-    );
-    tokens.insert(DynSolType::Uint(256), DynSolValue::Uint(U256::MAX, 256));
-    tokens.insert(
-        DynSolType::Address,
-        DynSolValue::Address(Address::repeat_byte(0xde)),
-    );
-    tokens.insert(DynSolType::Bytes, DynSolValue::Bytes(b"deadbeef".to_vec()));
-    tokens.insert(DynSolType::String, DynSolValue::String("ERC20".to_string()));
-    println!("base tokens: {}", tokens.len());
-
-    // 2. Wrap with Echidna-style neighborhood expansion.
-    let expanded = NeighborhoodExpander::new(tokens);
-    let mut rng = ChaCha12Rng::from_seed([7u8; 32]);
-    for _ in 0..3 {
-        let v = expanded.sample(&DynSolType::Uint(64), &mut rng);
-        println!("expanded uint64 sample: {v:?}");
+    let mut tokens = TokenSet::default();
+    for (ty, value) in [
+        (
+            DynSolType::Uint(256),
+            DynSolValue::Uint(U256::from(1_000), 256),
+        ),
+        (DynSolType::Uint(256), DynSolValue::Uint(U256::MAX, 256)),
+        (DynSolType::Address, Address::repeat_byte(0xde).into()),
+        (DynSolType::Bytes, DynSolValue::Bytes(b"deadbeef".to_vec())),
+        (DynSolType::String, DynSolValue::String("ERC20".to_owned())),
+    ] {
+        assert!(tokens.insert(ty, value));
     }
-    for _ in 0..3 {
-        let v = expanded.sample(&DynSolType::FixedBytes(20), &mut rng);
-        println!("expanded bytes20 sample: {v:?}");
+    let dict = Arc::new(NeighborhoodExpander(tokens));
+    let mut rng = ChaCha12Rng::from_seed([7; 32]);
+    for ty in [DynSolType::Uint(64), DynSolType::FixedBytes(20)] {
+        for _ in 0..3 {
+            println!("expanded {ty}: {:?}", dict.sample(&ty, &mut rng));
+        }
     }
 
-    // 3. Plug into a generator (leaf bias) and a splice mutator (subtree).
-    //    `Arc<dyn Dictionary>` lets us share the same dict across the
-    //    generator and every mutator without lifetime gymnastics.
-    let dict: Arc<dyn Dictionary> = Arc::new(TokensDict(expanded));
-    let mut gen_ = RandomGenerator {
+    let mut generator = RandomGenerator {
+        max_array_len: 32,
+        max_bytes_len: 32,
+        int: IntDistribution::default(),
+        uint: UintDistribution::default(),
         dict: dict.clone(),
         dict_bias: 60,
-        ..default_random()
     };
     let ty: DynSolType = "(uint256,address,bytes)".parse().unwrap();
-    let initial = gen_.generate(&ty, &mut rng);
-    println!("\ndict-biased generator initial: {initial:?}");
+    let mut value = generator.generate(&ty, &mut rng);
+    println!("\ndictionary-biased value: {value:?}");
 
-    // 4. Compose TokenReplace + TokenInsert + SpliceMutator under
-    //    ScheduledMutator (each applied with weight 1).
-    let mut scheduler = ScheduledMutator {
+    let mut mutator = ScheduledMutator {
         stages: vec![
-            Box::new(TokenReplace::new(dict.clone())),
-            Box::new(TokenInsert::new(dict.clone())),
-            Box::new(SpliceMutator::new(dict.clone())),
+            Box::new(SpliceMutator::new(dict)),
+            Box::new(RecursiveMutator::new(generator, NoHook)),
         ],
         rounds: 1..=3,
     };
-
-    let mut current = initial;
     for step in 0..5 {
-        let wrote = scheduler.mutate(&ty, &mut current, &mut rng);
-        println!("step {step} (wrote: {wrote}): {current:?}");
-    }
-}
-
-/// Helper to build a default `RandomGenerator` with type-erased dictionary
-/// slot — `RandomGenerator::default()` is `RandomGenerator<NoDict>` so we can't
-/// reuse it directly when we want to swap `dict` for `Arc<dyn Dictionary>`.
-fn default_random() -> RandomGenerator<Arc<dyn Dictionary>> {
-    let stub: Arc<dyn Dictionary> = Arc::new(abi_fuzz::NoDict);
-    let d = RandomGenerator::<abi_fuzz::NoDict>::default();
-    RandomGenerator {
-        max_array_len: d.max_array_len,
-        max_bytes_len: d.max_bytes_len,
-        int: d.int,
-        uint: d.uint,
-        dict: stub,
-        dict_bias: 0,
+        let wrote = mutator.mutate(&ty, &mut value, &mut rng);
+        println!("step {step} (wrote: {wrote}): {value:?}");
     }
 }
