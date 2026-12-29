@@ -5,7 +5,7 @@
 //! Core building blocks:
 //!
 //! - [`Generator`] — produce a fresh [`DynSolValue`] for a [`DynSolType`].
-//! - [`Mutator`] — perturb an existing [`DynSolValue`].
+//! - [`Mutator`] — perturb an existing [`DynSolValue`] in place.
 //! - [`Dictionary`] — typed value oracle consulted by both.
 //! - [`Catalog`] — look up functions and generate arguments from pre-parsed types.
 //! - [`Runner`] — thin RNG holder used by foundry-style fuzz workers.
@@ -162,14 +162,12 @@ pub trait Generator {
     }
 }
 
-/// Mutates an existing [`DynSolValue`] in-place / by replacement.
-///
-/// The returned value must be type-compatible with `ty`. A mutator may return the
-/// input unchanged when no applicable mutation exists.
+/// Mutates an existing [`DynSolValue`] in place. Returning `false` lets a composer fall back, and
+/// a [`mutators::RecursiveMutator`] hook take over chosen values at any depth.
 pub trait Mutator {
-    /// Apply one mutation step.
-    fn mutate(&mut self, ty: &DynSolType, value: DynSolValue, rng: &mut dyn RngCore)
-    -> DynSolValue;
+    /// Mutates `value`, which must [`conform`](conforms) to `ty`, so that it still conforms.
+    /// Returns `false` if it left `value` untouched; `true` means it wrote a value, maybe the same.
+    fn mutate(&mut self, ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool;
 }
 
 /// Bias to apply inside a constrained range.

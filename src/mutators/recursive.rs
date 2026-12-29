@@ -1,123 +1,142 @@
 //! Recursive type-driven [`Mutator`] for [`DynSolValue`].
 //!
-//! [`RecursiveMutator`] dispatches one of the byte-level mutators in
-//! [`crate::mutators`] per primitive type, and recurses into compound shapes
-//! (`Tuple`, `Array`, `FixedArray`, `CustomStruct`). When the per-type pick
-//! resolves to "no-op" (or the type has no specialised mutator — e.g. `String`),
-//! it falls back to splicing in a fresh value drawn from the supplied
-//! [`Generator`].
-//!
-//! Address handling is intentionally minimal: only the byte-level mutators are
-//! used. There is no dictionary bias and no sender-filter awareness — those
-//! belong to the caller (e.g. foundry wraps this mutator and intercepts
-//! top-level `Address` values to apply its own dict/sender-aware logic).
-//!
-//! TODO: sender filtering — once foundry's `EvmFuzzState` lives behind a
-//! pluggable trait, the address path here can grow an optional bias hook.
+//! [`RecursiveMutator`] walks the value tree, mutates primitives with the matching leaf mutation
+//! and occasionally regenerates them from its [`Generator`]. Callers plug in their own policy
+//! through its hook, e.g. foundry's sender filters and dictionary addresses, at any depth.
 
 use crate::{
     Generator, Mutator,
     mutators::{
-        havoc as fz,
+        mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_int,
+        mutate_string, mutate_uint,
         seq::{ListMutator, SeqContext, SeqMutator},
     },
-    width,
 };
-use alloy_dyn_abi::{DynSolType, DynSolValue, Word};
-use alloy_primitives::{Address, I256, U256};
-use rand::{Rng, RngCore};
+use alloy_dyn_abi::{DynSolType, DynSolValue};
+use rand::{Rng, RngCore, seq::IteratorRandom};
 use std::convert::Infallible;
 
-/// Default cap on `Array` growth — matches foundry's historical `MAX_ARRAY_LEN`.
-pub const DEFAULT_MAX_ARRAY_LEN: usize = 256;
+/// Default [`RecursiveMutator::max_dyn_len`], foundry's historical `MAX_ARRAY_LEN`.
+pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
-/// Recursive driver that mutates one [`DynSolValue`] in place by dispatching
-/// per type. See module docs for the dispatch rules.
+const REGENERATE_ONE_IN: u32 = 8;
+
+/// Mutates one random node of a [`DynSolValue`] tree in place, trying `hook` first at each node.
+///
+/// - A tuple, struct or fixed array mutates one random child, or returns `false` if childless.
+/// - An empty array grows by one element unless `max_dyn_len` is 0; others take one list edit.
+/// - One leaf visit in eight regenerates it from `generator`, which a dictionary can bias.
+/// - A value whose shape does not match its type is regenerated from `generator`.
 #[derive(Debug)]
-pub struct RecursiveMutator<G: Generator> {
-    /// Used as the "fresh value" source whenever a type has no specialised
-    /// mutator (`String`/`Bytes`/`Function`) or the per-type dispatch elects
-    /// to splice in a brand-new value.
+pub struct RecursiveMutator<G, H = NoHook> {
+    /// Source of fresh values for regeneration and array growth.
     pub generator: G,
-    /// Maximum length after mutating a nonempty dynamic array.
-    pub max_array_len: usize,
+    /// Tried first at every node the mutation visits.
+    pub hook: H,
+    /// Length edits never grow arrays, `bytes` or strings past; `generator` bounds fresh values.
+    pub max_dyn_len: usize,
 }
 
-impl<G: Generator> RecursiveMutator<G> {
-    /// New mutator with the given fallback generator and the default array cap.
-    pub fn new(generator: G) -> Self {
+impl<G, H> RecursiveMutator<G, H> {
+    /// New mutator with the given generator and hook and the default length cap.
+    pub fn new(generator: G, hook: H) -> Self {
         Self {
             generator,
-            max_array_len: DEFAULT_MAX_ARRAY_LEN,
+            hook,
+            max_dyn_len: DEFAULT_MAX_DYN_LEN,
         }
-    }
-
-    fn mutate_elem(&mut self, item: &mut DynSolValue, ty: &DynSolType, rng: &mut dyn RngCore) {
-        let old = std::mem::replace(item, DynSolValue::Bool(false));
-        *item = self.mutate(ty, old, rng);
     }
 }
 
-impl<G: Generator> Mutator for RecursiveMutator<G> {
-    fn mutate(
-        &mut self,
-        ty: &DynSolType,
-        mut value: DynSolValue,
-        rng: &mut dyn RngCore,
-    ) -> DynSolValue {
-        match (ty, &mut value) {
-            (_, DynSolValue::Bool(b)) => Some(DynSolValue::Bool(!*b)),
-            (_, DynSolValue::Uint(val, size)) => {
-                mutate_uint(*val, *size, rng).map(|v| DynSolValue::Uint(v, *size))
-            }
-            (_, DynSolValue::Int(val, size)) => {
-                mutate_int(*val, *size, rng).map(|v| DynSolValue::Int(v, *size))
-            }
-            (_, DynSolValue::Address(val)) => mutate_address(*val, rng).map(DynSolValue::Address),
-            (_, DynSolValue::FixedBytes(word, size)) => {
-                mutate_fixed_bytes(*word, *size, rng).map(|w| DynSolValue::FixedBytes(w, *size))
-            }
-            (DynSolType::Array(elem_ty), DynSolValue::Array(values)) if !values.is_empty() => {
+impl<G: Generator, H: Mutator> Mutator for RecursiveMutator<G, H> {
+    fn mutate(&mut self, ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
+        if self.hook.mutate(ty, value, rng) {
+            return true;
+        }
+        match (ty, &mut *value) {
+            (DynSolType::Array(elem_ty), DynSolValue::Array(values)) => {
+                if values.is_empty() && self.max_dyn_len > 0 {
+                    values.push(self.generator.generate(elem_ty, rng));
+                    return true;
+                }
                 let mut ctx = ArrayContext {
                     mutator: self,
                     elem_ty,
                     rng,
                 };
-                ListMutator::default()
-                    .mutate_sequence(values, &mut ctx)
-                    .expect("array mutation is infallible");
-                values.truncate(self.max_array_len);
-                Some(value)
+                let Ok(edit) = ListMutator::default().mutate_sequence(values, &mut ctx);
+                if edit.is_some() {
+                    values.truncate(self.max_dyn_len);
+                }
+                return edit.is_some();
             }
-            (DynSolType::FixedArray(elem_ty, _), DynSolValue::FixedArray(values))
-                if !values.is_empty() =>
+            (DynSolType::FixedArray(elem_ty, len), DynSolValue::FixedArray(values))
+                if values.len() == *len =>
             {
-                let i = rng.random_range(0..values.len());
-                self.mutate_elem(&mut values[i], elem_ty, rng);
-                Some(value)
+                return values
+                    .iter_mut()
+                    .choose(rng)
+                    .is_some_and(|value| self.mutate(elem_ty, value, rng));
             }
-            (DynSolType::Tuple(types), DynSolValue::Tuple(values))
-            | (
-                DynSolType::CustomStruct { tuple: types, .. } | DynSolType::Tuple(types),
-                DynSolValue::CustomStruct { tuple: values, .. },
-            ) if !values.is_empty() => {
-                let i = rng.random_range(0..values.len());
-                self.mutate_elem(&mut values[i], &types[i], rng);
-                Some(value)
+            (
+                DynSolType::Tuple(types) | DynSolType::CustomStruct { tuple: types, .. },
+                DynSolValue::Tuple(values) | DynSolValue::CustomStruct { tuple: values, .. },
+            ) if values.len() == types.len() => {
+                return values
+                    .iter_mut()
+                    .zip(types)
+                    .choose(rng)
+                    .is_some_and(|(value, ty)| self.mutate(ty, value, rng));
             }
-            _ => None,
+            _ if rng.random_ratio(1, REGENERATE_ONE_IN) => {
+                *value = self.generator.generate(ty, rng);
+            }
+            (DynSolType::Bool, DynSolValue::Bool(b)) => *b = !*b,
+            (DynSolType::Uint(bits), DynSolValue::Uint(uint, size)) if size == bits => {
+                *uint = mutate_uint(*uint, *bits, rng);
+            }
+            (DynSolType::Int(bits), DynSolValue::Int(int, size)) if size == bits => {
+                *int = mutate_int(*int, *bits, rng);
+            }
+            (DynSolType::Address, DynSolValue::Address(address)) => {
+                *address = mutate_address(*address, rng);
+            }
+            (DynSolType::FixedBytes(len), DynSolValue::FixedBytes(word, size)) if size == len => {
+                *word = mutate_fixed_bytes(*word, *len, rng);
+            }
+            (DynSolType::Function, DynSolValue::Function(function)) => {
+                *function = mutate_function(*function, rng);
+            }
+            (DynSolType::Bytes, DynSolValue::Bytes(bytes)) => {
+                return mutate_bytes(bytes, self.max_dyn_len, rng);
+            }
+            (DynSolType::String, DynSolValue::String(string)) => {
+                return mutate_string(string, self.max_dyn_len, rng);
+            }
+            // The shape of `value` does not match `ty`.
+            _ => *value = self.generator.generate(ty, rng),
         }
-        .unwrap_or_else(|| self.generator.generate(ty, rng))
+        true
     }
 }
 
-struct ArrayContext<'a, G: Generator> {
-    mutator: &'a mut RecursiveMutator<G>,
+/// A [`Mutator`] that never mutates, for a [`RecursiveMutator`] without a hook.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoHook;
+
+impl Mutator for NoHook {
+    fn mutate(&mut self, _: &DynSolType, _: &mut DynSolValue, _: &mut dyn RngCore) -> bool {
+        false
+    }
+}
+
+struct ArrayContext<'a, G, H> {
+    mutator: &'a mut RecursiveMutator<G, H>,
     elem_ty: &'a DynSolType,
     rng: &'a mut dyn RngCore,
 }
 
-impl<G: Generator> SeqContext for ArrayContext<'_, G> {
+impl<G: Generator, H: Mutator> SeqContext for ArrayContext<'_, G, H> {
     type Item = DynSolValue;
     type Error = Infallible;
     type Batch = [DynSolValue; 1];
@@ -135,79 +154,93 @@ impl<G: Generator> SeqContext for ArrayContext<'_, G> {
         _: &[DynSolValue],
         item: &mut DynSolValue,
     ) -> Result<bool, Infallible> {
-        self.mutator.mutate_elem(item, self.elem_ty, self.rng);
-        Ok(true)
+        Ok(self.mutator.mutate(self.elem_ty, item, self.rng))
     }
 }
 
-/// Pick one of `{arith, bit_flip, interesting_byte, interesting_word, interesting_dword}`
-/// uniformly, apply it to the low `size / 8` bytes and return the mutated
-/// `U256`. Returns `None` if the chosen mutation could not be applied
-/// (e.g. interesting_word on `uint8`) or left the value unchanged.
-pub fn mutate_uint(val: U256, size: usize, rng: &mut dyn RngCore) -> Option<U256> {
-    let mut bytes: [u8; 32] = val.to_be_bytes();
-    let suffix = &mut bytes[32 - size / 8..];
-    let ok = match rng.random_range(0..=4u32) {
-        0 => fz::arith(suffix, rng),
-        1 => fz::bit_flip(suffix, rng),
-        2 => fz::interesting_byte(suffix, rng),
-        3 => fz::interesting_word(suffix, rng),
-        4 => fz::interesting_dword(suffix, rng),
-        _ => unreachable!(),
-    };
-    let mutated = U256::from_be_bytes(bytes);
-    (ok && mutated != val).then_some(mutated)
-}
+#[cfg(test)]
+mod tests {
+    use super::{NoHook, RecursiveMutator};
+    use crate::{Generator, Mutator, conforms, generators::RandomGenerator};
+    use alloy_dyn_abi::{DynSolType, DynSolValue};
+    use alloy_primitives::{Address, U256};
+    use rand::{RngCore, SeedableRng, rngs::StdRng};
+    use test_case::test_case;
 
-/// Signed sibling of [`mutate_uint`]. The mutated bytes are sign-extended from
-/// bit `size - 1`, so a mutation can cross zero and reach `intN::MIN` and
-/// `intN::MAX`.
-pub fn mutate_int(val: I256, size: usize, rng: &mut dyn RngCore) -> Option<I256> {
-    let mut bytes: [u8; 32] = val.to_be_bytes();
-    let suffix = &mut bytes[32 - size / 8..];
-    let ok = match rng.random_range(0..=4u32) {
-        0 => fz::arith(suffix, rng),
-        1 => fz::bit_flip(suffix, rng),
-        2 => fz::interesting_byte(suffix, rng),
-        3 => fz::interesting_word(suffix, rng),
-        4 => fz::interesting_dword(suffix, rng),
-        _ => unreachable!(),
-    };
-    let mutated = width::sign_extend(U256::from_be_bytes(bytes), size);
-    (ok && mutated != val).then_some(mutated)
-}
+    const ROUNDS: usize = 500;
 
-/// Apply one of the byte-level mutators to the address bytes.
-///
-/// No dictionary or sender-filter awareness — see module docs.
-pub fn mutate_address(val: Address, rng: &mut dyn RngCore) -> Option<Address> {
-    let mut mutated = val;
-    let ok = match rng.random_range(0..=3u32) {
-        0 => fz::bit_flip(mutated.as_mut_slice(), rng),
-        1 => fz::interesting_byte(mutated.as_mut_slice(), rng),
-        2 => fz::interesting_word(mutated.as_mut_slice(), rng),
-        3 => fz::interesting_dword(mutated.as_mut_slice(), rng),
-        _ => unreachable!(),
-    };
-    if !ok || mutated == val {
-        return None;
+    fn unit() -> DynSolValue {
+        DynSolValue::Tuple(vec![])
     }
-    Some(mutated)
-}
 
-/// Mutate the leading `size` bytes of a [`Word`] (i.e. `bytesN`).
-pub fn mutate_fixed_bytes(word: Word, size: usize, rng: &mut dyn RngCore) -> Option<Word> {
-    let mut bytes = word;
-    let slice = &mut bytes[..size];
-    let ok = match rng.random_range(0..=3u32) {
-        0 => fz::bit_flip(slice, rng),
-        1 => fz::interesting_byte(slice, rng),
-        2 => fz::interesting_word(slice, rng),
-        3 => fz::interesting_dword(slice, rng),
-        _ => unreachable!(),
-    };
-    if !ok || word == bytes {
-        return None;
+    #[test]
+    fn mutations_conform_change_and_report_writes() {
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), NoHook);
+        let ty: DynSolType = "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])"
+            .parse()
+            .unwrap();
+        let mut value = mutator.generator.generate(&ty, &mut rng);
+        let mut changes = 0;
+        for _ in 0..ROUNDS {
+            let before = value.clone();
+            let wrote = mutator.mutate(&ty, &mut value, &mut rng);
+            assert!(conforms(&ty, &value), "{value:?}");
+            assert!(wrote || value == before, "{before:?} -> {value:?}");
+            changes += usize::from(value != before);
+        }
+        assert!(changes > ROUNDS / 2, "{changes} changes");
     }
-    Some(bytes)
+
+    #[test]
+    fn hook_takes_over_nested_values() {
+        const SENTINEL: Address = Address::repeat_byte(0x5e);
+
+        struct Sentinel;
+
+        impl Mutator for Sentinel {
+            fn mutate(
+                &mut self,
+                ty: &DynSolType,
+                value: &mut DynSolValue,
+                _: &mut dyn RngCore,
+            ) -> bool {
+                if *ty != DynSolType::Address {
+                    return false;
+                }
+                *value = SENTINEL.into();
+                true
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), Sentinel);
+        let ty: DynSolType = "(bool,(address,uint256)[2])".parse().unwrap();
+        let pair = DynSolValue::Tuple(vec![SENTINEL.into(), DynSolValue::Uint(U256::ZERO, 256)]);
+        let mut value =
+            DynSolValue::Tuple(vec![false.into(), DynSolValue::FixedArray(vec![pair; 2])]);
+        for _ in 0..ROUNDS {
+            mutator.mutate(&ty, &mut value, &mut rng);
+            for pair in value.as_tuple().unwrap()[1].as_fixed_seq().unwrap() {
+                assert_eq!(pair.as_tuple().unwrap()[0].as_address(), Some(SENTINEL));
+            }
+        }
+    }
+
+    #[test_case("bool[]", DynSolValue::Array(vec![]), 1 => true; "empty array grows")]
+    #[test_case("bool[]", DynSolValue::Array(vec![]), 0 => false; "empty array at zero cap")]
+    #[test_case("(())", DynSolValue::Tuple(vec![unit()]), 1 => false; "childless child")]
+    #[test_case("uint8", DynSolValue::Uint(U256::ZERO, 16), 1 => true; "uint width")]
+    fn empty_values_and_shape_mismatches(ty: &str, value: DynSolValue, max_dyn_len: usize) -> bool {
+        let ty: DynSolType = ty.parse().unwrap();
+        let mut mutator = RecursiveMutator {
+            max_dyn_len,
+            ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
+        };
+        let mut mutated = value.clone();
+        let wrote = mutator.mutate(&ty, &mut mutated, &mut StdRng::seed_from_u64(2));
+        assert!(conforms(&ty, &mutated), "{mutated:?}");
+        assert_eq!(mutated != value, wrote, "{mutated:?}");
+        wrote
+    }
 }

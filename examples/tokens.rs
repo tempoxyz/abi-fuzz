@@ -22,7 +22,10 @@ use abi_fuzz::{
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, B256, I256, U256};
-use rand::{Rng, RngCore, SeedableRng};
+use rand::{
+    Rng, RngCore, SeedableRng,
+    seq::{IndexedRandom, IteratorRandom},
+};
 use rand_chacha::ChaCha12Rng;
 use std::{collections::HashMap, sync::Arc};
 
@@ -104,8 +107,8 @@ impl Tokens for InMemoryTokens {
 
 /// Adapter exposing any [`Tokens`] as an [`abi_fuzz::Dictionary`].
 ///
-/// Used to plug a token container into [`RandomGenerator::with_dict`] (leaf
-/// bias) and [`SpliceMutator::new`] (subtree splice).
+/// Used to plug a token container into [`RandomGenerator::dict`] (leaf bias)
+/// and [`SpliceMutator::new`] (subtree splice).
 pub struct TokensDict<T: Tokens>(pub T);
 
 impl<T: Tokens> Dictionary for TokensDict<T> {
@@ -125,8 +128,8 @@ impl<T: Tokens> Dictionary for TokensDict<T> {
 /// * Only **leaves** are eligible (not inner tuple/array/struct nodes), so
 ///   the replacement is always a verbatim token rather than a synthesized
 ///   subtree.
-/// * Returns the input unchanged when the dictionary has nothing for the
-///   chosen leaf's type.
+/// * Leaves the input untouched and returns `false` when the dictionary has
+///   nothing for the chosen leaf's type.
 pub struct TokenReplace<D: Dictionary> {
     dict: D,
 }
@@ -139,23 +142,20 @@ impl<D: Dictionary> TokenReplace<D> {
 }
 
 impl<D: Dictionary> Mutator for TokenReplace<D> {
-    fn mutate(
-        &mut self,
-        _ty: &DynSolType,
-        value: DynSolValue,
-        rng: &mut dyn RngCore,
-    ) -> DynSolValue {
+    fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut leaves = Vec::new();
-        collect_leaf_paths(&value, &mut Vec::new(), &mut leaves);
-        if leaves.is_empty() {
-            return value;
-        }
-        let path = &leaves[rng.random_range(0..leaves.len())];
-        let leaf_ty = leaf_type_at(&value, path).expect("leaf path resolves");
-        let Some(replacement) = self.dict.sample(&leaf_ty, rng) else {
-            return value;
+        let is_leaf = |v: &DynSolValue| children(v).is_none();
+        collect_paths(value, is_leaf, &mut Vec::new(), &mut leaves);
+        let Some(path) = leaves.choose(rng) else {
+            return false;
         };
-        replace_at(value, path, replacement)
+        let leaf = node_at_mut(value, path).expect("leaf path resolves");
+        let leaf_ty = leaf.as_type().expect("leaves have a type");
+        let Some(replacement) = self.dict.sample(&leaf_ty, rng) else {
+            return false;
+        };
+        *leaf = replacement;
+        true
     }
 }
 
@@ -163,14 +163,14 @@ impl<D: Dictionary> Mutator for TokenReplace<D> {
 // 3b. TokenInsert — pick a list-shaped node, insert a same-typed token element
 // ---------------------------------------------------------------------------
 
-/// Insert a token element into a uniformly random `Array` / `FixedArray` /
-/// `Bytes` / `String` node in the input value.
+/// Insert a token element into a uniformly random `Array` / `Bytes` / `String`
+/// node in the input value.
 ///
-/// * For `Array`, the inserted value matches the array's inner type.
-/// * For `FixedArray`, the size grows by one (consumers that need fixed
-///   length must reject — keeps mutator dumb on purpose).
-/// * For `Bytes` / `String`, a `bytes1` or single-char token is required;
-///   when none is available we fall back to a random byte.
+/// * For `Array`, the inserted value matches the type of the array's first
+///   element. An empty array or a dictionary miss leaves the input untouched
+///   and returns `false`.
+/// * For `Bytes` / `String`, the inserted byte comes from a `bytes1` token, or
+///   is random when there is none. Strings only get ASCII characters.
 pub struct TokenInsert<D: Dictionary> {
     dict: D,
 }
@@ -183,19 +183,51 @@ impl<D: Dictionary> TokenInsert<D> {
 }
 
 impl<D: Dictionary> Mutator for TokenInsert<D> {
-    fn mutate(
-        &mut self,
-        _ty: &DynSolType,
-        value: DynSolValue,
-        rng: &mut dyn RngCore,
-    ) -> DynSolValue {
+    fn mutate(&mut self, _ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
         let mut sites = Vec::new();
-        collect_insertable_paths(&value, &mut Vec::new(), &mut sites);
-        if sites.is_empty() {
-            return value;
+        let insertable = |v: &DynSolValue| {
+            matches!(
+                v,
+                DynSolValue::Array(_) | DynSolValue::Bytes(_) | DynSolValue::String(_)
+            )
+        };
+        collect_paths(value, insertable, &mut Vec::new(), &mut sites);
+        let Some(path) = sites.choose(rng) else {
+            return false;
+        };
+        let byte_token = |rng: &mut dyn RngCore| {
+            self.dict
+                .sample(&DynSolType::FixedBytes(1), rng)
+                .and_then(|token| token.as_fixed_bytes().map(|(bytes, _)| bytes[0]))
+        };
+        match node_at_mut(value, path).expect("insertable path resolves") {
+            DynSolValue::Array(cs) => {
+                let Some(elem) = cs
+                    .first()
+                    .and_then(DynSolValue::as_type)
+                    .and_then(|elem_ty| self.dict.sample(&elem_ty, rng))
+                else {
+                    return false;
+                };
+                cs.insert(rng.random_range(0..=cs.len()), elem);
+            }
+            DynSolValue::Bytes(bs) => {
+                let byte = byte_token(rng).unwrap_or_else(|| rng.random());
+                bs.insert(rng.random_range(0..=bs.len()), byte);
+            }
+            DynSolValue::String(s) => {
+                let c = byte_token(rng)
+                    .map(|b| if b.is_ascii() { char::from(b) } else { 'a' })
+                    .unwrap_or_else(|| char::from(rng.random_range(b'a'..=b'z')));
+                let pos = (0..=s.len())
+                    .filter(|&i| s.is_char_boundary(i))
+                    .choose(rng)
+                    .unwrap_or_default();
+                s.insert(pos, c);
+            }
+            _ => return false,
         }
-        let path = sites[rng.random_range(0..sites.len())].clone();
-        insert_at(value, &path, &self.dict, rng)
+        true
     }
 }
 
@@ -321,16 +353,6 @@ impl<T: Tokens> Tokens for NeighborhoodExpander<T> {
 /// child list (`Tuple`/`Array`/`FixedArray`/`CustomStruct`).
 type Path = Vec<usize>;
 
-fn is_leaf(v: &DynSolValue) -> bool {
-    !matches!(
-        v,
-        DynSolValue::Tuple(_)
-            | DynSolValue::Array(_)
-            | DynSolValue::FixedArray(_)
-            | DynSolValue::CustomStruct { .. }
-    )
-}
-
 fn children(v: &DynSolValue) -> Option<&[DynSolValue]> {
     match v {
         DynSolValue::Tuple(c) | DynSolValue::Array(c) | DynSolValue::FixedArray(c) => Some(c),
@@ -339,214 +361,34 @@ fn children(v: &DynSolValue) -> Option<&[DynSolValue]> {
     }
 }
 
-fn collect_leaf_paths(v: &DynSolValue, here: &mut Path, out: &mut Vec<Path>) {
-    if is_leaf(v) {
+/// Appends to `out` the path of every node of `v`, at path `here`, that `select` accepts.
+fn collect_paths(
+    v: &DynSolValue,
+    select: fn(&DynSolValue) -> bool,
+    here: &mut Path,
+    out: &mut Vec<Path>,
+) {
+    if select(v) {
         out.push(here.clone());
-        return;
     }
-    if let Some(cs) = children(v) {
-        for (i, child) in cs.iter().enumerate() {
-            here.push(i);
-            collect_leaf_paths(child, here, out);
-            here.pop();
-        }
+    for (i, child) in children(v).into_iter().flatten().enumerate() {
+        here.push(i);
+        collect_paths(child, select, here, out);
+        here.pop();
     }
 }
 
-fn collect_insertable_paths(v: &DynSolValue, here: &mut Path, out: &mut Vec<Path>) {
-    match v {
-        DynSolValue::Array(_)
-        | DynSolValue::FixedArray(_)
-        | DynSolValue::Bytes(_)
-        | DynSolValue::String(_) => out.push(here.clone()),
-        _ => {}
-    }
-    if let Some(cs) = children(v) {
-        for (i, child) in cs.iter().enumerate() {
-            here.push(i);
-            collect_insertable_paths(child, here, out);
-            here.pop();
-        }
-    }
-}
-
-fn leaf_type_at(v: &DynSolValue, path: &[usize]) -> Option<DynSolType> {
-    let mut cur = v;
+fn node_at_mut<'a>(mut v: &'a mut DynSolValue, path: &[usize]) -> Option<&'a mut DynSolValue> {
     for &i in path {
-        cur = children(cur)?.get(i)?;
+        v = match v {
+            DynSolValue::Tuple(cs) | DynSolValue::Array(cs) | DynSolValue::FixedArray(cs) => {
+                cs.get_mut(i)?
+            }
+            DynSolValue::CustomStruct { tuple, .. } => tuple.get_mut(i)?,
+            _ => return None,
+        };
     }
-    cur.as_type()
-}
-
-fn replace_at(v: DynSolValue, path: &[usize], replacement: DynSolValue) -> DynSolValue {
-    if path.is_empty() {
-        return replacement;
-    }
-    let (idx, rest) = (path[0], &path[1..]);
-    match v {
-        DynSolValue::Tuple(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = replace_at(taken, rest, replacement);
-            }
-            DynSolValue::Tuple(cs)
-        }
-        DynSolValue::Array(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = replace_at(taken, rest, replacement);
-            }
-            DynSolValue::Array(cs)
-        }
-        DynSolValue::FixedArray(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = replace_at(taken, rest, replacement);
-            }
-            DynSolValue::FixedArray(cs)
-        }
-        DynSolValue::CustomStruct {
-            name,
-            prop_names,
-            mut tuple,
-        } => {
-            if let Some(slot) = tuple.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = replace_at(taken, rest, replacement);
-            }
-            DynSolValue::CustomStruct {
-                name,
-                prop_names,
-                tuple,
-            }
-        }
-        other => other,
-    }
-}
-
-fn insert_at<D: Dictionary>(
-    v: DynSolValue,
-    path: &[usize],
-    dict: &D,
-    rng: &mut dyn RngCore,
-) -> DynSolValue {
-    if path.is_empty() {
-        return insert_into_node(v, dict, rng);
-    }
-    let (idx, rest) = (path[0], &path[1..]);
-    match v {
-        DynSolValue::Tuple(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = insert_at(taken, rest, dict, rng);
-            }
-            DynSolValue::Tuple(cs)
-        }
-        DynSolValue::Array(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = insert_at(taken, rest, dict, rng);
-            }
-            DynSolValue::Array(cs)
-        }
-        DynSolValue::FixedArray(mut cs) => {
-            if let Some(slot) = cs.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = insert_at(taken, rest, dict, rng);
-            }
-            DynSolValue::FixedArray(cs)
-        }
-        DynSolValue::CustomStruct {
-            name,
-            prop_names,
-            mut tuple,
-        } => {
-            if let Some(slot) = tuple.get_mut(idx) {
-                let taken = std::mem::replace(slot, DynSolValue::Bool(false));
-                *slot = insert_at(taken, rest, dict, rng);
-            }
-            DynSolValue::CustomStruct {
-                name,
-                prop_names,
-                tuple,
-            }
-        }
-        other => other,
-    }
-}
-
-fn insert_into_node<D: Dictionary>(v: DynSolValue, dict: &D, rng: &mut dyn RngCore) -> DynSolValue {
-    match v {
-        DynSolValue::Array(mut cs) => {
-            let elem_ty = cs
-                .first()
-                .and_then(|c| c.as_type())
-                .unwrap_or(DynSolType::Uint(256));
-            let elem = dict
-                .sample(&elem_ty, rng)
-                .unwrap_or(DynSolValue::Uint(U256::ZERO, 256));
-            let pos = if cs.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=cs.len())
-            };
-            cs.insert(pos, elem);
-            DynSolValue::Array(cs)
-        }
-        DynSolValue::FixedArray(mut cs) => {
-            // Caller-beware: this grows beyond the declared size. See type docs.
-            let elem_ty = cs
-                .first()
-                .and_then(|c| c.as_type())
-                .unwrap_or(DynSolType::Uint(256));
-            let elem = dict
-                .sample(&elem_ty, rng)
-                .unwrap_or(DynSolValue::Uint(U256::ZERO, 256));
-            let pos = if cs.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=cs.len())
-            };
-            cs.insert(pos, elem);
-            DynSolValue::FixedArray(cs)
-        }
-        DynSolValue::Bytes(mut bs) => {
-            let byte = dict
-                .sample(&DynSolType::FixedBytes(1), rng)
-                .and_then(|v| match v {
-                    DynSolValue::FixedBytes(w, _) => Some(w[0]),
-                    _ => None,
-                })
-                .unwrap_or_else(|| (rng.next_u32() & 0xff) as u8);
-            let pos = if bs.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=bs.len())
-            };
-            bs.insert(pos, byte);
-            DynSolValue::Bytes(bs)
-        }
-        DynSolValue::String(mut s) => {
-            // ASCII-only insertion to keep round-trips deterministic.
-            let byte = dict
-                .sample(&DynSolType::FixedBytes(1), rng)
-                .and_then(|v| match v {
-                    DynSolValue::FixedBytes(w, _) => Some(w[0]),
-                    _ => None,
-                })
-                .map(|b| if b.is_ascii() { b as char } else { 'a' })
-                .unwrap_or((b'a' + (rng.next_u32() & 0x1f) as u8) as char);
-            let bytes = s.as_bytes();
-            let pos = if bytes.is_empty() {
-                0
-            } else {
-                rng.random_range(0..=bytes.len())
-            };
-            s.insert(pos, byte);
-            DynSolValue::String(s)
-        }
-        other => other,
-    }
+    Some(v)
 }
 
 // ---------------------------------------------------------------------------
@@ -607,8 +449,8 @@ fn main() {
 
     let mut current = initial;
     for step in 0..5 {
-        current = scheduler.mutate(&ty, current, &mut rng);
-        println!("step {step}: {current:?}");
+        let wrote = scheduler.mutate(&ty, &mut current, &mut rng);
+        println!("step {step} (wrote: {wrote}): {current:?}");
     }
 }
 

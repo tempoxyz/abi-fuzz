@@ -11,7 +11,7 @@
 //!   8 / 16 / 32 / 64 / 128 / 256-bit constants ([`INTERESTING_8`],
 //!   [`INTERESTING_16`], [`INTERESTING_32`], [`INTERESTING_64`],
 //!   [`INTERESTING_128`], [`interesting_256_constants`]).
-//! - [`arith`] — add or subtract a small constant `delta ∈ [1, 35]` to a random
+//! - [`arith`] — add or subtract a small constant `delta ∈ [1, ARITH_MAX]` to a random
 //!   byte (AFL ARITH8/ARITH16 stage). Subsumes a single-step inc/dec mutator.
 //! - [`boundary`] — overwrite the slice with a "boundary" pattern (all-zero,
 //!   all-ones, all-`0x80`, single-bit-on, single-bit-off, etc.).
@@ -311,7 +311,10 @@ pub fn interesting_pow2(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
     true
 }
 
-/// Apply a random small additive delta `δ ∈ {±1..=±35}` to a random byte
+/// Largest delta of [`arith`], AFL's `ARITH_MAX`.
+pub const ARITH_MAX: u8 = 35;
+
+/// Apply a random small additive delta `δ ∈ {±1..=±ARITH_MAX}` to a random byte
 /// (AFL ARITH8 stage). Carries are *not* propagated — the mutation is local.
 ///
 /// Subsumes the old single-step increment/decrement mutator: when the chosen
@@ -322,7 +325,7 @@ pub fn arith(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
         return false;
     }
     let index = rng.random_range(0..bytes.len());
-    let delta = rng.random_range(1u8..=35);
+    let delta = rng.random_range(1..=ARITH_MAX);
     if rng.random::<bool>() {
         bytes[index] = bytes[index].wrapping_add(delta);
     } else {

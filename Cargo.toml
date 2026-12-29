@@ -15,3 +15,6 @@ alloy-json-abi = "1.5"
 alloy-primitives = "1.5"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+test-case = "3"

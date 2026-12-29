@@ -3,7 +3,7 @@
 //! Walks the input value tree, picks a uniformly random node, and replaces it
 //! with a same-typed subtree drawn from a [`Dictionary`]. When the dictionary
 //! has nothing to suggest at the chosen node (`sample(ty, rng)` returns
-//! `None`), the input is returned unchanged.
+//! `None`), the value is left untouched and `mutate` returns `false`.
 //!
 //! Mirrors LibAFL's `NautilusSpliceMutator`:
 //! [grammartec/mutator.rs#L143](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
@@ -18,7 +18,7 @@ use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
 /// Splice a same-typed subtree from a [`Dictionary`] into a uniformly random
-/// node of the input tree. See module docs.
+/// node of the input tree, leaving the value untouched on a dictionary miss.
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,
@@ -38,85 +38,105 @@ impl<D: Dictionary> std::fmt::Debug for SpliceMutator<D> {
 }
 
 impl<D: Dictionary> Mutator for SpliceMutator<D> {
-    fn mutate(
-        &mut self,
-        ty: &DynSolType,
-        value: DynSolValue,
-        rng: &mut dyn RngCore,
-    ) -> DynSolValue {
-        let n = node_count(&value);
-        if n == 0 {
-            return value;
-        }
-        let target = rng.random_range(0..n);
-        let mut counter = 0usize;
-        splice_at(ty, value, target, &mut counter, &self.dict, rng)
+    fn mutate(&mut self, ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool {
+        let target = rng.random_range(0..node_count(value));
+        let Some((node_ty, node)) = node_at(ty, value, target) else {
+            return false;
+        };
+        let Some(replacement) = self.dict.sample(node_ty, rng) else {
+            return false;
+        };
+        *node = replacement;
+        true
     }
 }
 
 /// Count the nodes in a [`DynSolValue`] tree (root + every child, recursively).
 fn node_count(v: &DynSolValue) -> usize {
-    1 + match v {
-        DynSolValue::Tuple(vs) | DynSolValue::Array(vs) | DynSolValue::FixedArray(vs) => {
-            vs.iter().map(node_count).sum()
+    let children = v.as_fixed_seq().or(v.as_array()).unwrap_or_default();
+    1 + children.iter().map(node_count).sum::<usize>()
+}
+
+/// The node at pre-order `index` (0 is `value`) with its type, or `None` past a value whose
+/// shape does not match its type.
+fn node_at<'a>(
+    ty: &'a DynSolType,
+    value: &'a mut DynSolValue,
+    index: usize,
+) -> Option<(&'a DynSolType, &'a mut DynSolValue)> {
+    let Some(index) = index.checked_sub(1) else {
+        return Some((ty, value));
+    };
+    match (ty, value) {
+        (DynSolType::Array(elem_ty), DynSolValue::Array(values))
+        | (DynSolType::FixedArray(elem_ty, _), DynSolValue::FixedArray(values)) => {
+            let (i, index) = locate(values, index)?;
+            node_at(elem_ty, &mut values[i], index)
         }
-        DynSolValue::CustomStruct { tuple, .. } => tuple.iter().map(node_count).sum(),
-        _ => 0,
+        (
+            DynSolType::Tuple(types) | DynSolType::CustomStruct { tuple: types, .. },
+            DynSolValue::Tuple(values) | DynSolValue::CustomStruct { tuple: values, .. },
+        ) => {
+            // Checked here because a guard conflicts with returning a borrow of `values`.
+            if types.len() != values.len() {
+                return None;
+            }
+            let (i, index) = locate(values, index)?;
+            node_at(&types[i], &mut values[i], index)
+        }
+        _ => None,
     }
 }
 
-/// Pre-order DFS walk: when `*counter == target` and the dictionary yields a
-/// matching value, splice it in. Otherwise recurse into children.
-fn splice_at<D: Dictionary>(
-    ty: &DynSolType,
-    value: DynSolValue,
-    target: usize,
-    counter: &mut usize,
-    dict: &D,
-    rng: &mut dyn RngCore,
-) -> DynSolValue {
-    let here = *counter;
-    *counter += 1;
-    if here == target
-        && let Some(repl) = dict.sample(ty, rng)
-    {
-        return repl;
-    }
-    match (ty, value) {
-        (DynSolType::Tuple(tys), DynSolValue::Tuple(vs)) if tys.len() == vs.len() => {
-            DynSolValue::Tuple(
-                tys.iter()
-                    .zip(vs)
-                    .map(|(t, v)| splice_at(t, v, target, counter, dict, rng))
-                    .collect(),
-            )
+/// The child of `values` holding their pre-order node `index`, and the node's index within it.
+fn locate(values: &[DynSolValue], mut index: usize) -> Option<(usize, usize)> {
+    for (i, value) in values.iter().enumerate() {
+        let len = node_count(value);
+        if index < len {
+            return Some((i, index));
         }
-        (DynSolType::Array(ety), DynSolValue::Array(vs)) => DynSolValue::Array(
-            vs.into_iter()
-                .map(|v| splice_at(ety, v, target, counter, dict, rng))
-                .collect(),
-        ),
-        (DynSolType::FixedArray(ety, _), DynSolValue::FixedArray(vs)) => DynSolValue::FixedArray(
-            vs.into_iter()
-                .map(|v| splice_at(ety, v, target, counter, dict, rng))
-                .collect(),
-        ),
-        (
-            DynSolType::CustomStruct {
-                tuple: ttys,
-                name,
-                prop_names,
-            },
-            DynSolValue::CustomStruct { tuple: vs, .. },
-        ) if ttys.len() == vs.len() => DynSolValue::CustomStruct {
-            name: name.clone(),
-            prop_names: prop_names.clone(),
-            tuple: ttys
-                .iter()
-                .zip(vs)
-                .map(|(t, v)| splice_at(t, v, target, counter, dict, rng))
-                .collect(),
-        },
-        (_, value) => value,
+        index -= len;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SpliceMutator;
+    use crate::{Mutator, TokenSet};
+    use alloy_dyn_abi::{DynSolType, DynSolValue};
+    use alloy_primitives::{Address, U256};
+    use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
+
+    const KNOWN: Address = Address::repeat_byte(1);
+
+    fn nested(address: Address) -> DynSolValue {
+        DynSolValue::Tuple(vec![
+            DynSolValue::Bool(true),
+            DynSolValue::Array(vec![DynSolValue::Tuple(vec![
+                DynSolValue::Uint(U256::ONE, 8),
+                address.into(),
+            ])]),
+        ])
+    }
+
+    #[test_case("(bool,(uint8,address)[])", nested(Address::ZERO) => Some(nested(KNOWN)); "nested hit")]
+    #[test_case("(address)", DynSolValue::Tuple(vec![Address::ZERO.into(); 2]) => None; "length mismatch")]
+    fn splice_writes_only_on_a_hit(ty: &str, value: DynSolValue) -> Option<DynSolValue> {
+        let ty: DynSolType = ty.parse().unwrap();
+        let mut mutator =
+            SpliceMutator::new(TokenSet::from_pairs([(DynSolType::Address, KNOWN.into())]));
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut spliced = None;
+        for _ in 0..60 {
+            let mut mutated = value.clone();
+            if mutator.mutate(&ty, &mut mutated, &mut rng) {
+                assert_eq!(spliced.get_or_insert_with(|| mutated.clone()), &mutated);
+            } else {
+                assert_eq!(mutated, value);
+            }
+        }
+        spliced
     }
 }

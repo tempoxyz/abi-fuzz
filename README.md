@@ -59,7 +59,8 @@ let changed = mutator.mutate_calldata(&close, &input, &mut rng).unwrap();
 assert_eq!(changed.as_ref(), close.abi_encode_input(&[7u64.into()]).unwrap());
 ```
 
-Use `RecursiveMutator` to perturb existing values without a dictionary.
+Use `RecursiveMutator` to perturb existing values without a dictionary. Its
+hook can take over values of chosen types at any depth, such as nested addresses.
 For custom policies, see the [`Generator` example](src/lib.rs) and
 [token storage and mutation example](examples/tokens.rs).
 
