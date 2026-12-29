@@ -35,6 +35,10 @@ pub fn mutate_int(value: I256, bits: usize, rng: &mut dyn RngCore) -> I256 {
 /// Returns a word whose low `bits` bits differ from those of `raw`, the word of
 /// a `uint<bits>` or, if `signed`, of an `int<bits>`.
 fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U256 {
+    let magnitude_bits = bits - usize::from(signed);
+    // One past the largest magnitude: `2^bits` wraps to 0 for a uint, and
+    // `2^(bits - 1)` is the magnitude of MIN for an int.
+    let top = U256::ONE << magnitude_bits;
     // `U256` arithmetic wraps, and so does normalizing the result into the type.
     let candidate = match rng.random_range(0..7u8) {
         // ±1, or ±1..=35 as in AFL's arithmetic stage.
@@ -53,8 +57,7 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
         3 => {
             let mut bytes = raw.to_be_bytes::<32>();
             let low = &mut bytes[32 - bits / 8..];
-            let widest_fitting = low.len().ilog2().min(2);
-            let fits = match rng.random_range(0..=widest_fitting) {
+            let fits = match rng.random_range(0..=low.len().ilog2().min(2)) {
                 0 => havoc::interesting_byte(low, rng),
                 1 => havoc::interesting_word(low, rng),
                 _ => havoc::interesting_dword(low, rng),
@@ -68,49 +71,40 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
                 THREE_SIGMA_MULTIPLIERS[rng.random_range(0..THREE_SIGMA_MULTIPLIERS.len())];
             let normal = (0..8).map(|_| rng.random::<f64>()).sum::<f64>() - 4.0;
             let factor = 1.0 + three_sigma / 3.0 * normal;
-            // A negative factor falls through to the bit flip, as a factor of 1 does.
-            if factor < 0.0 {
-                raw
+            let negative = signed && raw.bit(255);
+            let magnitude = if negative { raw.wrapping_neg() } else { raw };
+            // The factor in fixed point with 64 fractional bits; `as` clamps a negative one to 0.
+            let product: U512 =
+                magnitude.widening_mul(U256::from((factor * 2f64.powi(64)) as u128));
+            // Saturates, as in foundry, at the bound of the value's sign: MIN is one further from
+            // zero than MAX.
+            let scaled = U256::saturating_from(product >> 64).min(top - U256::from(!negative));
+            if negative {
+                scaled.wrapping_neg()
             } else {
-                let negative = signed && raw.bit(255);
-                let magnitude = if negative { raw.wrapping_neg() } else { raw };
-                // `int<bits>` MIN is one further from zero than MAX.
-                let limit = width::uint_max(bits - usize::from(signed)) + U256::from(negative);
-                // 64 fractional bits hold all of the factor's precision.
-                let factor = U256::from((factor * 2f64.powi(64)) as u128);
-                let product: U512 = magnitude.widening_mul(factor);
-                let scaled = U256::saturating_from(product >> 64).min(limit);
-                if negative {
-                    scaled.wrapping_neg()
-                } else {
-                    scaled
-                }
+                scaled
             }
         }
         // A boundary value.
+        5 if rng.random() => {
+            let edges = [
+                U256::ZERO,
+                U256::ONE,
+                U256::MAX,
+                top - U256::from(2),
+                top - U256::ONE,
+                top,
+                top + U256::ONE,
+            ];
+            edges[rng.random_range(0..edges.len())]
+        }
         5 => {
-            let magnitude_bits = bits - usize::from(signed);
-            if rng.random() {
-                // `2^bits` wraps to 0 for a uint, and `2^(bits - 1)` is MIN for an int.
-                let top = U256::ONE << magnitude_bits;
-                let edges = [
-                    U256::ZERO,
-                    U256::ONE,
-                    U256::MAX,
-                    top - U256::from(2),
-                    top - U256::ONE,
-                    top,
-                    top + U256::ONE,
-                ];
-                edges[rng.random_range(0..edges.len())]
+            let pow2 = U256::ONE << rng.random_range(1..magnitude_bits);
+            let near = [pow2 - U256::ONE, pow2, pow2 + U256::ONE][rng.random_range(0..3)];
+            if signed && rng.random() {
+                near.wrapping_neg()
             } else {
-                let pow2 = U256::ONE << rng.random_range(1..magnitude_bits);
-                let near = [pow2 - U256::ONE, pow2, pow2 + U256::ONE][rng.random_range(0..3)];
-                if signed && rng.random() {
-                    near.wrapping_neg()
-                } else {
-                    near
-                }
+                near
             }
         }
         // A one-bit shift or, for an int, a negation.
@@ -138,31 +132,29 @@ mod tests {
     use alloy_dyn_abi::DynSolValue;
     use alloy_primitives::{I256, U256};
     use rand::{SeedableRng, rngs::StdRng};
-    use std::cmp::Ordering;
+    use std::{cmp::Ordering, iter};
 
     const DRAWS: usize = 10_000;
 
-    /// `draws` mutations of `start`, asserting that each conforms to its type and differs from it.
-    fn mutations(start: &DynSolValue, draws: usize, rng: &mut StdRng) -> Vec<DynSolValue> {
+    /// Endless mutations of `start`, each asserted to conform to its type and differ from it.
+    fn mutations(start: &DynSolValue, rng: &mut StdRng) -> impl Iterator<Item = DynSolValue> {
         let ty = start.as_type().unwrap();
-        (0..draws)
-            .map(|_| {
-                let value = match *start {
-                    DynSolValue::Uint(value, bits) => {
-                        DynSolValue::Uint(mutate_uint(value, bits, rng), bits)
-                    }
-                    DynSolValue::Int(value, bits) => {
-                        DynSolValue::Int(mutate_int(value, bits, rng), bits)
-                    }
-                    _ => unreachable!(),
-                };
-                assert!(
-                    conforms(&ty, &value) && value != *start,
-                    "{start:?} -> {value:?}"
-                );
-                value
-            })
-            .collect()
+        iter::repeat_with(move || {
+            let value = match *start {
+                DynSolValue::Uint(value, bits) => {
+                    DynSolValue::Uint(mutate_uint(value, bits, rng), bits)
+                }
+                DynSolValue::Int(value, bits) => {
+                    DynSolValue::Int(mutate_int(value, bits, rng), bits)
+                }
+                _ => unreachable!(),
+            };
+            assert!(
+                conforms(&ty, &value) && value != *start,
+                "{start:?} -> {value:?}"
+            );
+            value
+        })
     }
 
     fn magnitude(value: &DynSolValue) -> U256 {
@@ -191,7 +183,7 @@ mod tests {
             ]
             .map(|value| DynSolValue::Int(value, bits));
             for start in uints.iter().chain(&ints) {
-                mutations(start, 500, &mut rng);
+                mutations(start, &mut rng).take(500).for_each(drop);
             }
         }
     }
@@ -224,35 +216,24 @@ mod tests {
                 (int(-half), int((-half).asr(1))),
                 (int(-half), int(half)),
             ] {
-                let values = mutations(&start, DRAWS, &mut rng);
                 assert!(
-                    values.contains(&target),
+                    mutations(&start, &mut rng)
+                        .take(DRAWS)
+                        .any(|value| value == target),
                     "{start:?} never reached {target:?}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn zero_reaches_boundaries_and_interesting_bytes() {
-        let mut rng = StdRng::seed_from_u64(2);
-        for bits in [8, 256] {
-            for start in [
-                DynSolValue::Uint(U256::ZERO, bits),
-                DynSolValue::Int(I256::ZERO, bits),
-            ] {
-                let values = mutations(&start, DRAWS, &mut rng);
-                // From 0, only a boundary is 2^k + 1 beyond arithmetic's ±35, and only a negated
-                // one is negative.
-                let boundary = values.iter().any(|value| {
-                    let pow2 = magnitude(value) - U256::ONE;
+            // From 0, only a boundary is 2^k + 1 beyond arithmetic's ±35, only a negated one is
+            // negative, and only an interesting value is 100 shifted by whole bytes.
+            for start in [uint(U256::ZERO), int(I256::ZERO)] {
+                let boundary = mutations(&start, &mut rng).take(DRAWS).any(|value| {
+                    let pow2 = magnitude(&value) - U256::ONE;
                     pow2 > U256::from(35)
                         && pow2.is_power_of_two()
                         && value.as_int().is_none_or(|(value, _)| value.is_negative())
                 });
-                // From 0, only an interesting value is 100 shifted by whole bytes.
-                let interesting = values.iter().any(|value| {
-                    let value = magnitude(value);
+                let interesting = mutations(&start, &mut rng).take(DRAWS).any(|value| {
+                    let value = magnitude(&value);
                     value >> (value.trailing_zeros() / 8 * 8) == U256::from(100)
                 });
                 assert!(boundary && interesting, "{start:?}");
@@ -261,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn gaussian_noise_scales_mid_range_values_up_and_down() {
+    fn gaussian_noise_scales_both_ways_and_saturates() {
         let mut rng = StdRng::seed_from_u64(3);
         let pattern = U256::MAX / U256::from(3);
         let word = |value: &DynSolValue| U256::from_be_bytes(value.as_word().unwrap().0);
@@ -272,11 +253,11 @@ mod tests {
             let start_word = word(&start);
             // Only scaling lands this close to the start, keeping its sign, while rewriting more
             // than the 4 bytes of a byte write.
-            let scaled: Vec<_> = mutations(&start, DRAWS, &mut rng)
-                .iter()
-                .map(word)
+            let scaled: Vec<_> = mutations(&start, &mut rng)
+                .take(DRAWS)
+                .map(|value| word(&value))
                 .filter(|value| {
-                    let rewritten = (*value ^ start_word)
+                    let rewritten = (value ^ start_word)
                         .to_be_bytes::<32>()
                         .iter()
                         .filter(|&&byte| byte != 0)
@@ -290,5 +271,15 @@ mod tests {
                 "{start:?}"
             );
         }
+        // Unsaturated, scaling MAX - 2^250 up would wrap to just above MIN, where no other
+        // operation lands.
+        let pow2 = |exponent| I256::from_raw(U256::ONE << exponent);
+        let start = DynSolValue::Int(I256::MAX - pow2(250), 256);
+        let wrapped = I256::MIN + pow2(248)..I256::MIN + pow2(249);
+        assert!(
+            !mutations(&start, &mut rng)
+                .take(DRAWS)
+                .any(|value| wrapped.contains(&value.as_int().unwrap().0))
+        );
     }
 }
