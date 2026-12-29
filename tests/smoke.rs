@@ -5,21 +5,22 @@
 //! gate required. The two custom impls below (`BoundaryUint`, `RegenerateMutator`)
 //! are roughly 30 LOC each and live entirely in user code.
 
-use abi_fuzz::{Generator, Mutator, generators::RandomGenerator, mutators::ScheduledMutator};
+use abi_fuzz::{Call, Generator, Mutator, generators::RandomGenerator, mutators::ScheduledMutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_json_abi::Function;
 use alloy_primitives::U256;
 use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
 
-fn func() -> Function {
-    Function::parse("transfer(address,uint256,bytes)").unwrap()
+fn call() -> Call<()> {
+    Call::try_from(Function::parse("transfer(address,uint256,bytes)").unwrap()).unwrap()
 }
 
 #[test]
 fn baseline_random() {
     let mut rng = StdRng::seed_from_u64(0);
-    let cd = RandomGenerator::default().generate_calldata(&func(), &mut rng);
-    assert_eq!(&cd[..4], &func().selector()[..]);
+    let call = call();
+    let cd = call.encode(&call.generate_args(&mut RandomGenerator::default(), &mut rng));
+    assert_eq!(cd.unwrap()[..4], call.selector);
 }
 
 // ── User-defined: a uint generator biased toward 0 / U256::MAX boundaries ─────
@@ -46,7 +47,15 @@ impl Generator for BoundaryUint {
 #[test]
 fn user_extends_generator() {
     let mut rng = StdRng::seed_from_u64(1);
-    let _cd = BoundaryUint(RandomGenerator::default()).generate_calldata(&func(), &mut rng);
+    let call = call();
+    let mut generator = BoundaryUint(RandomGenerator::default());
+    let boundaries = (0..100)
+        .filter(|_| {
+            let args = call.generate_args(&mut generator, &mut rng);
+            matches!(args.as_tuple().unwrap()[1], DynSolValue::Uint(v, _) if v.is_zero() || v == U256::MAX)
+        })
+        .count();
+    assert!(boundaries > 5, "{boundaries}");
 }
 
 // ── User-defined: throw away the value, sample a fresh one ────────────────────
@@ -69,11 +78,9 @@ fn user_composes_mutators() {
         rounds: 1..=3,
     };
 
-    let func = func();
-    let mut current = RandomGenerator::default().generate_args(&func, &mut rng);
+    let call = call();
+    let mut current = call.generate_args(&mut RandomGenerator::default(), &mut rng);
     for _ in 0..5 {
-        for (v, p) in current.iter_mut().zip(&func.inputs) {
-            assert!(mutator.mutate(&p.selector_type().parse().unwrap(), v, &mut rng));
-        }
+        assert!(mutator.mutate(call.params(), &mut current, &mut rng));
     }
 }
