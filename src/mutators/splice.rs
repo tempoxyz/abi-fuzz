@@ -53,13 +53,8 @@ impl<D: Dictionary> Mutator for SpliceMutator<D> {
 
 /// Count the nodes in a [`DynSolValue`] tree (root + every child, recursively).
 fn node_count(v: &DynSolValue) -> usize {
-    1 + match v {
-        DynSolValue::Tuple(vs) | DynSolValue::Array(vs) | DynSolValue::FixedArray(vs) => {
-            vs.iter().map(node_count).sum()
-        }
-        DynSolValue::CustomStruct { tuple, .. } => tuple.iter().map(node_count).sum(),
-        _ => 0,
-    }
+    let children = v.as_fixed_seq().or(v.as_array()).unwrap_or_default();
+    1 + children.iter().map(node_count).sum::<usize>()
 }
 
 /// The node of `value` at pre-order `index`, where `value` itself is 0, with its

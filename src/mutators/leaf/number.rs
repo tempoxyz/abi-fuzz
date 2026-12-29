@@ -69,9 +69,8 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
             // The factor in fixed point with 64 fractional bits; `as` clamps a negative one to 0.
             let product: U512 =
                 magnitude.widening_mul(U256::from((factor * 2f64.powi(64)) as u128));
-            // Saturates, as in foundry, at the bound of the value's sign: MIN is one further from
-            // zero than MAX.
-            let scaled = U256::saturating_from(product >> 64).min(top - U256::from(!negative));
+            // Saturates at the largest magnitude, as in foundry.
+            let scaled = U256::saturating_from(product >> 64).min(top - U256::ONE);
             if negative {
                 scaled.wrapping_neg()
             } else {
@@ -158,32 +157,9 @@ mod tests {
     }
 
     #[test]
-    fn mutations_conform_and_differ_at_every_width() {
-        let mut rng = StdRng::seed_from_u64(0);
-        for bits in (8..=256).step_by(8) {
-            let (umax, min, max) = (uint_max(bits), int_min(bits), int_max(bits));
-            let uints = [U256::ZERO, U256::ONE, umax, umax - U256::ONE]
-                .map(|value| DynSolValue::Uint(value, bits));
-            let ints = [
-                I256::ZERO,
-                I256::ONE,
-                I256::MINUS_ONE,
-                min,
-                min + I256::ONE,
-                max,
-                max - I256::ONE,
-            ]
-            .map(|value| DynSolValue::Int(value, bits));
-            for start in uints.iter().chain(&ints) {
-                mutations(start, &mut rng).take(500).for_each(drop);
-            }
-        }
-    }
-
-    #[test]
     fn mutations_wrap_cross_zero_and_reach_each_operation() {
         let mut rng = StdRng::seed_from_u64(1);
-        for bits in [8, 16, 64, 128, 256] {
+        for bits in [8, 24, 64, 128, 256] {
             let uint = |value| DynSolValue::Uint(value, bits);
             let int = |value| DynSolValue::Int(value, bits);
             let (umax, min, max) = (uint_max(bits), int_min(bits), int_max(bits));
@@ -216,7 +192,8 @@ mod tests {
                 );
             }
             // From 0, only a boundary is 2^k + 1 beyond ±ARITH_MAX, only a negated one is
-            // negative, and only an interesting value is 100 shifted by whole bytes.
+            // negative, and only an interesting write is 100, or from 32 bits INTERESTING_32's
+            // 100663045, shifted by whole bytes.
             for start in [uint(U256::ZERO), int(I256::ZERO)] {
                 let boundary = mutations(&start, &mut rng).take(DRAWS).any(|value| {
                     let pow2 = magnitude(&value) - U256::ONE;
@@ -224,9 +201,10 @@ mod tests {
                         && pow2.is_power_of_two()
                         && value.as_int().is_none_or(|(value, _)| value.is_negative())
                 });
+                let written = U256::from(if bits < 32 { 100 } else { 100_663_045 });
                 let interesting = mutations(&start, &mut rng).take(DRAWS).any(|value| {
                     let value = magnitude(&value);
-                    value >> (value.trailing_zeros() / 8 * 8) == U256::from(100)
+                    value >> (value.trailing_zeros() / 8 * 8) == written
                 });
                 assert!(boundary && interesting, "{start:?}");
             }

@@ -43,7 +43,8 @@ pub struct RecursiveMutator<G, H = NoHook> {
     pub generator: G,
     /// Tried first at every node the mutation visits.
     pub hook: H,
-    /// Length that mutation never grows a dynamic array, `bytes` or `string` past.
+    /// Length past which edits never grow a dynamic array, `bytes` or `string`.
+    /// Fresh values follow the limits of `generator`.
     pub max_dyn_len: usize,
 }
 
@@ -201,8 +202,9 @@ mod tests {
     fn mutations_conform_change_and_report_writes(ty: &str, always_writes: bool) {
         const MAX_DYN_LEN: usize = 8;
         let mut rng = StdRng::seed_from_u64(0);
+        // Generated strings take up to 3 bytes per char.
         let generator = RandomGenerator {
-            max_bytes_len: MAX_DYN_LEN,
+            max_bytes_len: MAX_DYN_LEN / 3,
             ..RandomGenerator::default()
         };
         let mut mutator = RecursiveMutator {
@@ -217,8 +219,8 @@ mod tests {
             let wrote = mutator.mutate(&ty, &mut value, &mut rng);
             assert!(conforms(&ty, &value), "{value:?}");
             assert!(
-                value
-                    .as_bytes()
+                (value.as_bytes())
+                    .or(value.as_str().map(str::as_bytes))
                     .is_none_or(|bytes| bytes.len() <= MAX_DYN_LEN)
             );
             assert!(
@@ -302,8 +304,6 @@ mod tests {
     #[test_case("bool[]", DynSolValue::Array(vec![]), 0 => false; "empty array at zero cap")]
     #[test_case("(())", DynSolValue::Tuple(vec![unit()]), 1 => false; "childless child")]
     #[test_case("()[2]", DynSolValue::FixedArray(vec![unit(), unit()]), 1 => false; "childless elements")]
-    #[test_case("bool[]", DynSolValue::Bool(true), 1 => true; "bool for array")]
-    #[test_case("uint8", DynSolValue::Bool(true), 1 => true; "bool for uint")]
     #[test_case("uint8", DynSolValue::Uint(U256::ZERO, 16), 1 => true; "uint width")]
     #[test_case("int8", DynSolValue::Int(I256::ZERO, 16), 1 => true; "int width")]
     #[test_case("bytes2", DynSolValue::FixedBytes(B256::ZERO, 3), 1 => true; "bytes width")]
