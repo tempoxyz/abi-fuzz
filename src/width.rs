@@ -36,8 +36,6 @@ pub(crate) fn int_width(value: I256) -> usize {
     magnitude.into_raw().bit_len() + 1
 }
 
-/// Integer values stay inside their ABI width, and the boundaries of that width
-/// stay reachable.
 #[cfg(test)]
 mod tests {
     use super::{int_max, int_min, uint_max};
