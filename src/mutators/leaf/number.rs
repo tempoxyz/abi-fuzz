@@ -9,11 +9,10 @@ const THREE_SIGMA_MULTIPLIERS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 
 /// Returns a `uint<bits>` different from `value`.
 ///
-/// Applies one uniformly chosen mutation: ±1 or ±1..=35 wrapping within the
-/// type, a bit flip, an interesting 1, 2 or 4-byte value over the low bytes,
-/// Gaussian scaling saturating at the bounds, a boundary value (0, 1, max,
-/// max - 1, 2^k and 2^k ± 1), or a one-bit shift. A mutation that would leave
-/// `value` unchanged flips a bit instead.
+/// The mutation is ±1 or ±1..=35 wrapping within the type, a bit flip, an
+/// interesting value over the low 1, 2 or 4 bytes, Gaussian scaling saturating
+/// at the bounds, a boundary value (0, 1, max, max - 1, 2^k and 2^k ± 1), or a
+/// one-bit shift.
 ///
 /// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
 pub fn mutate_uint(value: U256, bits: usize, rng: &mut dyn RngCore) -> U256 {
@@ -22,9 +21,9 @@ pub fn mutate_uint(value: U256, bits: usize, rng: &mut dyn RngCore) -> U256 {
 
 /// Returns an `int<bits>` different from `value`.
 ///
-/// Applies the mutations of [`mutate_uint`] to the two's-complement bits,
-/// except that Gaussian scaling keeps the sign, the boundary values are 0,
-/// ±1, MIN, MIN + 1, MAX, MAX - 1, ±2^k and ±(2^k ± 1), the right shift is
+/// The mutations are those of [`mutate_uint`] on the two's-complement bits,
+/// except that Gaussian scaling keeps the sign, the boundary values are 0, ±1,
+/// MIN, MIN + 1, MAX, MAX - 1, ±2^k and ±(2^k ± 1), the right shift is
 /// arithmetic, and the shifts include a wrapping negation.
 ///
 /// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
@@ -85,7 +84,6 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
                 scaled
             }
         }
-        // A boundary value.
         5 if rng.random() => {
             let edges = [
                 U256::ZERO,
@@ -107,7 +105,6 @@ fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U
                 near
             }
         }
-        // A one-bit shift or, for an int, a negation.
         _ => match rng.random_range(0..2 + u8::from(signed)) {
             0 => raw << 1,
             1 if signed => I256::from_raw(raw).asr(1).into_raw(),
