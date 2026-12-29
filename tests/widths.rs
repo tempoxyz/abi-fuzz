@@ -2,10 +2,10 @@
 //! stay reachable.
 
 use abi_fuzz::{
-    TokenSet, conforms,
+    Generator, TokenSet, conforms,
     generators::{
-        IntDistribution, IntGenerator, MixWeights, UintDistribution, UintGenerator, echidna_int,
-        echidna_uint, sampler,
+        IntDistribution, IntGenerator, MixWeights, RandomGenerator, UintDistribution,
+        UintGenerator, echidna_int, echidna_uint, sampler,
     },
     mutators::{mutate_int, mutate_uint},
 };
@@ -32,14 +32,6 @@ fn int(value: i64) -> I256 {
     I256::try_from(value).unwrap()
 }
 
-fn uint_conforms(value: U256, bits: usize) -> bool {
-    conforms(&DynSolType::Uint(bits), &DynSolValue::Uint(value, bits))
-}
-
-fn int_conforms(value: I256, bits: usize) -> bool {
-    conforms(&DynSolType::Int(bits), &DynSolValue::Int(value, bits))
-}
-
 /// The `Some` results of `DRAWS` calls to `draw`.
 fn draws<T>(rng: &mut StdRng, mut draw: impl FnMut(&mut StdRng) -> Option<T>) -> Vec<T> {
     (0..DRAWS).filter_map(|_| draw(rng)).collect()
@@ -57,69 +49,65 @@ fn weights(edge: u32, fixtures: u32, random: u32) -> MixWeights {
 fn integer_mutations_reach_every_boundary() {
     let mut rng = StdRng::seed_from_u64(1);
     for bits in WIDTHS {
-        let max = uint_max(bits);
-        let mutated = draws(&mut rng, |rng| mutate_uint(max - U256::ONE, bits, rng));
-        assert!(
-            mutated.iter().all(|&value| uint_conforms(value, bits)),
-            "uint{bits}"
-        );
-        assert!(mutated.contains(&max), "uint{bits} never reached its max");
-
-        let (min, max) = (int_min(bits), int_max(bits));
-        let from_minus_one = draws(&mut rng, |rng| mutate_int(I256::MINUS_ONE, bits, rng));
-        let near_max = draws(&mut rng, |rng| mutate_int(max - I256::ONE, bits, rng));
-        let near_min = draws(&mut rng, |rng| mutate_int(min + I256::ONE, bits, rng));
-        for value in from_minus_one.iter().chain(&near_max).chain(&near_min) {
-            assert!(int_conforms(*value, bits), "int{bits}: {value}");
+        let uint = |value| DynSolValue::Uint(value, bits);
+        let sint = |value| DynSolValue::Int(value, bits);
+        // Reaching the max from -1 crosses zero.
+        for (start, target) in [
+            (uint(uint_max(bits) - U256::ONE), uint(uint_max(bits))),
+            (sint(I256::MINUS_ONE), sint(int_max(bits))),
+            (sint(int_min(bits) + I256::ONE), sint(int_min(bits))),
+        ] {
+            let ty = start.as_type().unwrap();
+            let mutated = draws(&mut rng, |rng| match start {
+                DynSolValue::Uint(value, _) => mutate_uint(value, bits, rng).map(uint),
+                DynSolValue::Int(value, _) => mutate_int(value, bits, rng).map(sint),
+                _ => unreachable!(),
+            });
+            assert!(mutated.iter().all(|value| conforms(&ty, value)), "{ty}");
+            assert!(mutated.contains(&target), "never reached {target:?}");
         }
-        assert!(
-            from_minus_one.iter().any(|value| !value.is_negative()),
-            "int{bits} stayed negative"
-        );
-        assert!(near_max.contains(&max), "int{bits} never reached its max");
-        assert!(near_min.contains(&min), "int{bits} never reached its min");
     }
 }
 
 #[test]
 fn mixed_samples_fit_the_requested_width() {
     let mut rng = StdRng::seed_from_u64(3);
-
     let wide = U256::ONE << 200;
-    let uints = UintDistribution::Mixed(UintGenerator::new(
-        [wide, U256::from(7)],
-        MixWeights::default(),
-    ));
-    let narrow = draws(&mut rng, |rng| Some(uints.sample(8, rng)));
-    assert!(narrow.iter().all(|&value| value <= uint_max(8)));
-    for expected in [U256::ZERO, U256::from(7), uint_max(8)] {
-        assert!(
-            narrow.contains(&expected),
-            "uint8 never produced {expected}"
-        );
-    }
-    let full = draws(&mut rng, |rng| Some(uints.sample(256, rng)));
-    assert!(full.contains(&wide));
-    assert!(full.contains(&U256::MAX));
-
-    let ints = IntDistribution::Mixed(IntGenerator::new(
-        [I256::MIN, int(-3)],
-        MixWeights::default(),
-    ));
-    let narrow = draws(&mut rng, |rng| Some(ints.sample(8, rng)));
-    assert!(narrow.iter().all(|&value| int_conforms(value, 8)));
-    for expected in [int(-3), int(-128), int(127)] {
-        assert!(narrow.contains(&expected), "int8 never produced {expected}");
-    }
-    let full = draws(&mut rng, |rng| Some(ints.sample(256, rng)));
-    assert!(full.contains(&I256::MIN));
-
-    // A fixture draw without a fitting fixture falls back to a random value.
-    let uints = UintGenerator::new([U256::MAX], weights(0, 1, 0));
-    let ints = IntGenerator::new([I256::MAX], weights(0, 1, 0));
-    for _ in 0..DRAWS {
-        assert!(uints.next(8, &mut rng) <= uint_max(8));
-        assert!(int_conforms(ints.next(8, &mut rng), 8));
+    // No fixture fits 8 bits in the second row, so its fixture draws fall back to random values.
+    for (uints, ints, mix, widths) in [
+        (
+            vec![wide, U256::from(7)],
+            vec![I256::MIN, int(-3)],
+            MixWeights::default(),
+            vec![8, 256],
+        ),
+        (vec![U256::MAX], vec![I256::MAX], weights(0, 1, 0), vec![8]),
+    ] {
+        let mut generator = RandomGenerator {
+            uint: UintDistribution::Mixed(UintGenerator::new(uints.iter().copied(), mix)),
+            int: IntDistribution::Mixed(IntGenerator::new(ints.iter().copied(), mix)),
+            ..RandomGenerator::default()
+        };
+        for bits in widths {
+            // Every fitting fixture and both bounds of each type.
+            let uint = [U256::ZERO, uint_max(bits)]
+                .into_iter()
+                .chain(uints.clone());
+            let sint = [int_min(bits), int_max(bits)]
+                .into_iter()
+                .chain(ints.clone());
+            let expected: Vec<_> = uint
+                .map(|value| DynSolValue::Uint(value, bits))
+                .chain(sint.map(|value| DynSolValue::Int(value, bits)))
+                .collect();
+            for ty in [DynSolType::Uint(bits), DynSolType::Int(bits)] {
+                let samples = draws(&mut rng, |rng| Some(generator.generate(&ty, rng)));
+                assert!(samples.iter().all(|value| conforms(&ty, value)), "{ty}");
+                for value in expected.iter().filter(|value| conforms(&ty, value)) {
+                    assert!(samples.contains(value), "{ty} never produced {value:?}");
+                }
+            }
+        }
     }
 }
 
@@ -138,27 +126,32 @@ fn mixed_weights_must_not_overflow() {
 #[test]
 fn samplers_conform_and_int_log_uniform_reaches_both_bounds() {
     let mut rng = StdRng::seed_from_u64(7);
+    let uints = [
+        sampler::sample_uint,
+        sampler::sample_uint_log_uniform,
+        echidna_uint,
+    ];
+    let ints = [
+        sampler::sample_int,
+        sampler::sample_int_log_uniform,
+        echidna_int,
+    ];
     for bits in (8..=256).step_by(8) {
         for _ in 0..200 {
-            assert!(uint_conforms(sampler::sample_uint(bits, &mut rng), bits));
-            assert!(uint_conforms(
-                sampler::sample_uint_log_uniform(bits, &mut rng),
-                bits
-            ));
-            assert!(uint_conforms(echidna_uint(bits, &mut rng), bits));
-            assert!(int_conforms(sampler::sample_int(bits, &mut rng), bits));
-            assert!(int_conforms(
-                sampler::sample_int_log_uniform(bits, &mut rng),
-                bits
-            ));
-            assert!(int_conforms(echidna_int(bits, &mut rng), bits));
+            for sample in uints {
+                let value = DynSolValue::Uint(sample(bits, &mut rng), bits);
+                assert!(conforms(&DynSolType::Uint(bits), &value), "{value:?}");
+            }
+            for sample in ints {
+                let value = DynSolValue::Int(sample(bits, &mut rng), bits);
+                assert!(conforms(&DynSolType::Int(bits), &value), "{value:?}");
+            }
         }
     }
 
     let values = draws(&mut rng, |rng| {
         Some(sampler::sample_int_log_uniform(8, rng))
     });
-    assert!(values.iter().all(|&value| int_conforms(value, 8)));
     assert!(values.contains(&int(-128)));
     assert!(values.contains(&int(127)));
     let zeros = values.iter().filter(|value| value.is_zero()).count();
@@ -174,67 +167,54 @@ fn samplers_conform_and_int_log_uniform_reaches_both_bounds() {
 
 #[test]
 fn conforms_and_token_sets_reject_values_outside_their_type() {
-    let uint8 = DynSolType::Uint(8);
-    let int8 = DynSolType::Int(8);
-    let mut padded = B256::ZERO;
-    padded[0] = 1;
-    let mut dirty = padded;
-    dirty[2] = 1;
-    let pair = DynSolType::Tuple(vec![uint8.clone(), DynSolType::Address]);
-    let fields = vec![
-        DynSolValue::Uint(U256::from(1), 8),
-        DynSolValue::Address(Address::ZERO),
-    ];
-
+    let uint8 = |value: u64| DynSolValue::Uint(U256::from(value), 8);
+    let int8 = |value: i64| DynSolValue::Int(int(value), 8);
+    let bytes2 = |bytes: &[u8]| DynSolValue::FixedBytes(B256::right_padding_from(bytes), 2);
+    let fields = vec![uint8(1), DynSolValue::Address(Address::ZERO)];
+    let names = vec!["amount".into(), "owner".into()];
     let cases = [
-        (&uint8, DynSolValue::Uint(U256::from(255), 8), true),
-        (&uint8, DynSolValue::Uint(U256::from(256), 8), false),
-        (&uint8, DynSolValue::Uint(U256::from(1), 16), false),
-        (&int8, DynSolValue::Int(int(-128), 8), true),
-        (&int8, DynSolValue::Int(int(127), 8), true),
-        (&int8, DynSolValue::Int(int(128), 8), false),
-        (&int8, DynSolValue::Int(int(-129), 8), false),
-        (&uint8, DynSolValue::Bool(true), false),
+        ("uint8", uint8(255), true),
+        ("uint8", uint8(256), false),
+        ("uint8", DynSolValue::Uint(U256::ONE, 16), false),
+        ("uint8", DynSolValue::Bool(true), false),
+        ("int8", int8(-128), true),
+        ("int8", int8(127), true),
+        ("int8", int8(128), false),
+        ("int8", int8(-129), false),
+        ("bytes2", bytes2(&[1]), true),
+        ("bytes2", bytes2(&[1, 0, 1]), false),
         (
-            &DynSolType::FixedBytes(2),
-            DynSolValue::FixedBytes(padded, 2),
-            true,
-        ),
-        (
-            &DynSolType::FixedBytes(2),
-            DynSolValue::FixedBytes(dirty, 2),
+            "uint8[]",
+            DynSolValue::Array(vec![uint8(1), uint8(256)]),
             false,
         ),
         (
-            &DynSolType::Array(Box::new(uint8.clone())),
-            DynSolValue::Array(vec![
-                DynSolValue::Uint(U256::from(1), 8),
-                DynSolValue::Uint(U256::from(256), 8),
-            ]),
-            false,
-        ),
-        (
-            &DynSolType::FixedArray(Box::new(DynSolType::Bool), 2),
+            "bool[2]",
             DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]),
             false,
         ),
-        (&pair, DynSolValue::Tuple(fields.clone()), true),
-        (&pair, DynSolValue::Tuple(fields[..1].to_vec()), false),
+        ("(uint8,address)", DynSolValue::Tuple(fields.clone()), true),
         (
-            &pair,
+            "(uint8,address)",
+            DynSolValue::Tuple(fields[..1].to_vec()),
+            false,
+        ),
+        (
+            "(uint8,address)",
             DynSolValue::CustomStruct {
                 name: "Pair".into(),
-                prop_names: vec!["amount".into(), "owner".into()],
+                prop_names: names,
                 tuple: fields,
             },
             true,
         ),
     ];
     for (ty, value, expected) in &cases {
-        assert_eq!(conforms(ty, value), *expected, "{ty} {value:?}");
+        let ty: DynSolType = ty.parse().unwrap();
+        assert_eq!(conforms(&ty, value), *expected, "{ty} {value:?}");
         let mut tokens = TokenSet::default();
         assert_eq!(
-            tokens.insert((*ty).clone(), value.clone()),
+            tokens.insert(ty.clone(), value.clone()),
             *expected,
             "{ty} {value:?}"
         );
@@ -242,7 +222,7 @@ fn conforms_and_token_sets_reject_values_outside_their_type() {
     }
     let pairs = cases
         .iter()
-        .map(|(ty, value, _)| ((*ty).clone(), value.clone()));
+        .map(|(ty, value, _)| (ty.parse().unwrap(), value.clone()));
     let accepted = cases.iter().filter(|(_, _, expected)| *expected).count();
     assert_eq!(TokenSet::from_pairs(pairs).len(), accepted);
 }
