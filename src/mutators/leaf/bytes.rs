@@ -292,6 +292,20 @@ mod tests {
         // Only a boundary fill rewrites more than 4 bytes at once.
         let filled = Word::right_padding_from(&[0xff; 8]);
         assert!((0..DRAWS).any(|_| mutate_fixed_bytes(Word::ZERO, 8, &mut rng) == filled));
+        // From a zero byte, only a resample writes 36..=220 outside the interesting and
+        // boundary values, and arithmetic writes most small deltas that aren't bit flips.
+        let bytes: Vec<u8> = (0..DRAWS)
+            .map(|_| mutate_fixed_bytes(Word::ZERO, 1, &mut rng)[0])
+            .collect();
+        assert!(
+            bytes
+                .iter()
+                .any(|b| (36..=220).contains(b) && ![64, 85, 100, 127, 128, 170].contains(b))
+        );
+        let small = bytes
+            .iter()
+            .filter(|&&b| (2..=35).contains(&b) && !b.is_power_of_two());
+        assert!(small.count() > DRAWS / 20);
     }
 
     #[test]
