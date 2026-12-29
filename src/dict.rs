@@ -18,13 +18,10 @@
 //! sources its dictionary from EVM state values (storage slots, push bytes,
 //! event topics, return values) plus harvested source-AST literals.
 
-use crate::{conforms, width};
+use crate::conforms;
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 use std::collections::HashMap;
-
-/// Width classes per integer sign: 8, 16, ..., 256 bits.
-const INT_CLASSES: usize = 32;
 
 /// A typed value oracle for [`DynSolType`].
 ///
@@ -33,7 +30,7 @@ const INT_CLASSES: usize = 32;
 ///
 /// The returned [`DynSolValue`] **must** [`conform`](crate::conforms) to
 /// `ty` — the generator and mutator do not re-check.
-pub trait Dictionary {
+pub trait Dictionary: Send + Sync {
     /// Sample a value matching `ty` from the dictionary. Return `None` to fall
     /// through to random generation / no-op mutation.
     fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue>;
@@ -43,18 +40,11 @@ pub trait Dictionary {
 ///
 /// Values are grouped by their [`DynSolType`] and sampled only from the bucket
 /// matching the requested type. Buckets are sampled uniformly.
-///
-/// Integers are instead bucketed by sign and width class (bits rounded up to 8), each capped alone.
-/// `uintN` / `intN` (N in 8, 16, ..=256) sample a uniform fitting class, then a value in it.
 #[derive(Debug, Clone)]
 pub struct TokenSet {
-    /// Uint width classes, then int width classes, then the buckets in `types`.
-    buckets: Vec<Bucket>,
-    /// Bucket index of each non-integer type.
-    types: HashMap<DynSolType, usize>,
-    /// Values kept per bucket; `None` is unbounded.
+    buckets: HashMap<DynSolType, Vec<DynSolValue>>,
     capacity: Option<usize>,
-    /// State that `restore` returns to.
+    drop_cursor: HashMap<DynSolType, usize>,
     checkpoint: Option<Checkpoint>,
 }
 
@@ -65,14 +55,12 @@ impl Default for TokenSet {
 }
 
 impl TokenSet {
-    /// Create an empty token set with an optional per-bucket (for integers, per-class) capacity.
+    /// Create an empty token set with an optional per-bucket capacity.
     pub fn new(capacity: Option<usize>) -> Self {
         Self {
-            buckets: std::iter::repeat_with(Bucket::default)
-                .take(2 * INT_CLASSES)
-                .collect(),
-            types: HashMap::new(),
+            buckets: HashMap::new(),
             capacity,
+            drop_cursor: HashMap::new(),
             checkpoint: None,
         }
     }
@@ -84,7 +72,7 @@ impl TokenSet {
         set
     }
 
-    /// Set a per-bucket (for integers, per-class) capacity.
+    /// Set a per-bucket capacity.
     pub const fn with_capacity(mut self, capacity: Option<usize>) -> Self {
         self.capacity = capacity;
         self
@@ -113,39 +101,32 @@ impl TokenSet {
         if !conforms(&ty, &value) {
             return false;
         }
-        let index = match &value {
-            DynSolValue::Uint(word, _) => word.bit_len().saturating_sub(1) / 8,
-            DynSolValue::Int(word, _) => INT_CLASSES + (width::int_width(*word) - 1) / 8,
-            _ => *self.types.entry(ty).or_insert_with(|| {
-                self.buckets.push(Bucket::default());
-                self.buckets.len() - 1
-            }),
-        };
-        let bucket = &mut self.buckets[index];
+        let bucket = self.buckets.entry(ty.clone()).or_default();
 
         let Some(capacity) = self.capacity else {
-            bucket.values.push(value);
+            bucket.push(value);
             return true;
         };
         if capacity == 0 {
             return true;
         }
-        if bucket.values.len() < capacity {
-            bucket.values.push(value);
+        if bucket.len() < capacity {
+            bucket.push(value);
             return true;
         }
 
-        let slot = bucket.drop_cursor % bucket.values.len();
-        let prev_value = std::mem::replace(&mut bucket.values[slot], value);
-        bucket.drop_cursor = (slot + 1) % bucket.values.len();
+        let cursor = self.drop_cursor.entry(ty.clone()).or_default();
+        let index = *cursor % bucket.len();
+        let evicted = std::mem::replace(&mut bucket[index], value);
+        *cursor = (index + 1) % bucket.len();
         // Round-robin reaches every slot within `len` overwrites, so later ones need no undo.
         if let Some(checkpoint) = &mut self.checkpoint
-            && let Some((len, _, overwrites)) = checkpoint.buckets.get_mut(index)
-            && *overwrites < bucket.values.len()
+            && let Some((len, overwrites)) = checkpoint.buckets.get_mut(&ty)
+            && *overwrites < bucket.len()
         {
             *overwrites += 1;
-            if slot < *len {
-                checkpoint.undo.push((index, slot, prev_value));
+            if index < *len {
+                checkpoint.undo.push((ty, index, evicted));
             }
         }
         true
@@ -157,8 +138,9 @@ impl TokenSet {
             buckets: self
                 .buckets
                 .iter()
-                .map(|bucket| (bucket.values.len(), bucket.drop_cursor, 0))
+                .map(|(ty, values)| (ty.clone(), (values.len(), 0)))
                 .collect(),
+            drop_cursor: self.drop_cursor.clone(),
             undo: Vec::new(),
         });
     }
@@ -168,75 +150,53 @@ impl TokenSet {
         let Some(checkpoint) = self.checkpoint.take() else {
             return false;
         };
-        for (index, slot, value) in checkpoint.undo {
-            self.buckets[index].values[slot] = value;
+        for (ty, index, value) in checkpoint.undo {
+            if let Some(values) = self.buckets.get_mut(&ty) {
+                values[index] = value;
+            }
         }
-        self.buckets.truncate(checkpoint.buckets.len());
-        self.types
-            .retain(|_, index| *index < checkpoint.buckets.len());
-        for (bucket, (len, drop_cursor, _)) in self.buckets.iter_mut().zip(checkpoint.buckets) {
-            bucket.values.truncate(len);
-            bucket.drop_cursor = drop_cursor;
-        }
+        self.buckets.retain(|ty, values| {
+            let Some(&(len, _)) = checkpoint.buckets.get(ty) else {
+                return false;
+            };
+            values.truncate(len);
+            true
+        });
+        self.drop_cursor = checkpoint.drop_cursor;
         true
     }
 
     /// Returns true if no tokens are present.
     pub fn is_empty(&self) -> bool {
-        self.buckets.iter().all(|bucket| bucket.values.is_empty())
+        self.buckets.values().all(Vec::is_empty)
     }
 
     /// Number of typed tokens across all buckets.
     pub fn len(&self) -> usize {
-        self.buckets.iter().map(|bucket| bucket.values.len()).sum()
+        self.buckets.values().map(Vec::len).sum()
     }
 }
 
 impl Dictionary for TokenSet {
     fn sample(&self, ty: &DynSolType, rng: &mut dyn RngCore) -> Option<DynSolValue> {
-        let (classes, bits) = match *ty {
-            DynSolType::Uint(bits) => (&self.buckets[..INT_CLASSES], bits),
-            DynSolType::Int(bits) => (&self.buckets[INT_CLASSES..2 * INT_CLASSES], bits),
-            _ => {
-                let values = &self.buckets[*self.types.get(ty)?].values;
-                if values.is_empty() {
-                    return None;
-                }
-                return Some(values[rng.random_range(0..values.len())].clone());
-            }
-        };
-        let classes = &classes[..(bits / 8).min(INT_CLASSES)];
-        let filled = || {
-            classes
-                .iter()
-                .map(|bucket| &bucket.values)
-                .filter(|values| !values.is_empty())
-        };
-        let count = filled().count();
-        if count == 0 {
+        let bucket = self.buckets.get(ty)?;
+        if bucket.is_empty() {
             return None;
         }
-        let values = filled().nth(rng.random_range(0..count))?;
-        let mut value = values[rng.random_range(0..values.len())].clone();
-        if let DynSolValue::Uint(_, size) | DynSolValue::Int(_, size) = &mut value {
-            *size = bits;
-        }
-        Some(value)
-    }
-}
 
-#[derive(Debug, Clone, Default)]
-struct Bucket {
-    values: Vec<DynSolValue>,
-    drop_cursor: usize,
+        let index = rng.random_range(0..bucket.len());
+        Some(bucket[index].clone())
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Checkpoint {
-    /// Per bucket: length and drop cursor at the checkpoint, and overwrites since.
-    buckets: Vec<(usize, usize, usize)>,
-    /// First overwritten `(bucket, slot, value)` of each slot that existed at the checkpoint.
-    undo: Vec<(usize, usize, DynSolValue)>,
+    /// Per bucket: its length at the checkpoint and overwrites since.
+    buckets: HashMap<DynSolType, (usize, usize)>,
+    /// Drop cursors at the checkpoint.
+    drop_cursor: HashMap<DynSolType, usize>,
+    /// First overwritten value of each slot that existed at the checkpoint.
+    undo: Vec<(DynSolType, usize, DynSolValue)>,
 }
 
 /// Dictionary layers searched in a random order.
@@ -287,55 +247,9 @@ impl<T: Dictionary + ?Sized> Dictionary for &T {
 mod tests {
     use super::{Dictionary, TokenSet};
     use alloy_dyn_abi::{DynSolType, DynSolValue};
-    use alloy_primitives::{Address, I256, U256};
+    use alloy_primitives::Address;
     use rand::{SeedableRng, rngs::StdRng};
     use test_case::test_case;
-
-    #[test_case(
-        DynSolValue::Uint(U256::from(u64::MAX), 256),
-        DynSolValue::Uint(U256::from(u64::MAX) + U256::ONE, 256),
-        DynSolValue::Uint(U256::from(u64::MAX), 64);
-        "uint"
-    )]
-    #[test_case(
-        DynSolValue::Int(I256::try_from(i64::MIN).unwrap(), 256),
-        DynSolValue::Int(I256::try_from(i64::MIN).unwrap() - I256::ONE, 256),
-        DynSolValue::Int(I256::try_from(i64::MIN).unwrap(), 64);
-        "int"
-    )]
-    fn integers_are_sampled_for_every_width_they_fit(
-        fits: DynSolValue,
-        wide: DynSolValue,
-        expected: DynSolValue,
-    ) {
-        let tokens =
-            TokenSet::from_pairs([fits, wide].map(|value| (value.as_type().unwrap(), value)));
-        let ty = expected.as_type().unwrap();
-        let mut rng = StdRng::seed_from_u64(0);
-        for _ in 0..64 {
-            assert_eq!(tokens.sample(&ty, &mut rng), Some(expected.clone()));
-        }
-    }
-
-    #[test]
-    fn integer_sampling_is_uniform_over_classes() {
-        let mut tokens = TokenSet::default();
-        tokens.extend((0..1000u64).map(|value| {
-            (
-                DynSolType::Uint(8),
-                DynSolValue::Uint(U256::from(value % 256), 8),
-            )
-        }));
-        assert!(tokens.insert(DynSolType::Uint(256), DynSolValue::Uint(U256::MAX, 256)));
-        let mut rng = StdRng::seed_from_u64(0);
-        let wide = (0..1000)
-            .filter(|_| {
-                tokens.sample(&DynSolType::Uint(256), &mut rng)
-                    == Some(DynSolValue::Uint(U256::MAX, 256))
-            })
-            .count();
-        assert!((400..600).contains(&wide), "{wide}");
-    }
 
     #[test_case(2, &[1, 2], &[3], &[], &[1, 2]; "overwrite after checkpoint")]
     #[test_case(1, &[1], &[2, 3], &[], &[1]; "repeated overwrites of one slot")]
