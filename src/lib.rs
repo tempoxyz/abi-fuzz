@@ -191,7 +191,7 @@ pub struct Constraints {
     pub max: Option<DynSolValue>,
     /// Numeric range bias.
     pub weighted: Weighted,
-    /// Maximum generated length for variable-sized values.
+    /// Maximum generated length: items for arrays, UTF-8 bytes for `bytes` and `string`.
     pub max_len: Option<usize>,
     /// Values that must not be generated.
     pub excluded: Vec<DynSolValue>,
@@ -251,7 +251,7 @@ impl Constraints {
         if let Some(max_len) = self.max_len {
             match value {
                 DynSolValue::Bytes(bytes) if bytes.len() > max_len => return false,
-                DynSolValue::String(string) if string.chars().count() > max_len => return false,
+                DynSolValue::String(string) if string.len() > max_len => return false,
                 DynSolValue::Array(values) if values.len() > max_len => return false,
                 _ => {}
             }
@@ -370,5 +370,18 @@ impl<R: RngCore> RngCore for Runner<R> {
 impl<R: RngCore + std::fmt::Debug> std::fmt::Debug for Runner<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runner").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Constraints;
+    use alloy_dyn_abi::DynSolValue;
+    use test_case::test_case;
+
+    #[test_case("abcd" => true)]
+    #[test_case("😀😀" => false)]
+    fn max_len_counts_string_bytes(string: &str) -> bool {
+        Constraints::max_len(4).satisfied_by(&DynSolValue::String(string.into()))
     }
 }

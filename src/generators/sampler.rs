@@ -93,8 +93,8 @@ pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Vec<u8> {
     buf
 }
 
-/// Sample a `string` of `0..=max_len` UTF-8 bytes. Chars are 80% printable ASCII, 12% 2-byte,
-/// 5% 3-byte and 3% 4-byte, uniform over each width's scalars and narrowed to fit the length.
+/// Sample a `string` of `0..=max_len` UTF-8 bytes: 80% printable ASCII, 12% 2-byte, 5% 3-byte
+/// and 3% 4-byte chars, each uniform within its class; a char too wide for the rest is narrowed.
 pub fn sample_string(max_len: usize, rng: &mut dyn RngCore) -> String {
     let len = rng.random_range(0..=max_len);
     let mut s = String::with_capacity(len);
@@ -105,19 +105,13 @@ pub fn sample_string(max_len: usize, rng: &mut dyn RngCore) -> String {
             92..97 => 3,
             _ => 4,
         };
-        let codepoint: u32 = match width.min(len - s.len()) {
-            1 => rng.random_range(0x20..0x7f),
-            2 => rng.random_range(0x80..0x800),
-            // Skips the surrogates U+D800..=U+DFFF.
-            3 => match rng.random_range(0x800..0xf800) {
-                c @ ..0xd800 => c,
-                c => c + 0x800,
-            },
-            _ => rng.random_range(0x10000..=0x10ffff),
-        };
-        if let Some(ch) = char::from_u32(codepoint) {
-            s.push(ch);
-        }
+        // Char ranges skip the surrogates.
+        s.push(match width.min(len - s.len()) {
+            1 => rng.random_range(' '..='~'),
+            2 => rng.random_range('\u{80}'..='\u{7ff}'),
+            3 => rng.random_range('\u{800}'..='\u{ffff}'),
+            _ => rng.random_range('\u{10000}'..='\u{10ffff}'),
+        });
     }
     s
 }
@@ -142,10 +136,11 @@ mod tests {
     }
 
     #[test]
-    fn strings_reach_four_byte_chars_without_a_surrogate_spike() {
+    fn strings_reach_every_utf8_width() {
         let mut rng = StdRng::seed_from_u64(0);
         let all: String = (0..2_000).map(|_| sample_string(96, &mut rng)).collect();
-        assert!(all.chars().any(|c| c.len_utf8() == 4));
-        assert!(all.matches('\u{e000}').count() <= 2);
+        for width in 1..=4 {
+            assert!(all.chars().any(|c| c.len_utf8() == width), "{width}");
+        }
     }
 }
