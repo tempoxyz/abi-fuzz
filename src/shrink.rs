@@ -1,6 +1,6 @@
 //! Deterministic candidates for replay-based counterexample minimization.
 
-use std::{iter, ops::Range};
+use std::{collections::HashSet, hash::Hash, iter, ops::Range};
 
 /// Ranges to delete from a sequence of `len` items, largest first.
 ///
@@ -29,6 +29,67 @@ pub fn deletions(len: usize) -> impl Iterator<Item = Range<usize>> {
                 .step_by(width)
                 .map(move |start| start..start + width)
         })
+}
+
+/// Keep only the steps in `0..=target` that could have influenced `target`.
+///
+/// Each item is `(reads, writes)` - the state keys (storage slots) read and
+/// written by that step. Pass empty writes for reverted or no-effect steps.
+///
+/// Walks backwards from `target`, tracking `needed` keys seeded with `target`'s
+/// reads and `extra_roots` (e.g. invariant reads). Each step writing a `needed`
+/// key is kept: its writes are removed (overwrites shadow earlier writers) and
+/// its reads are added (read-modify-write preserves earlier writers).
+///
+/// Use as a cheap pre-pass before [`deletions`], then replay to verify (since
+/// unmodeled state like balances or timestamps can still matter). Returns kept
+/// indices in ascending order, or empty if `target` is out of bounds.
+///
+/// ```
+/// let steps = [
+///     ("", "a"),  // 0: writes `a` (needed by `2`)
+///     ("", "b"),  // 1: writes `b` (never read → dropped)
+///     ("a", "c"), // 2: reads `a`, writes `c` (needed by `3`)
+///     ("c", ""),  // 3: target, reads `c`
+/// ];
+/// let iter = steps.into_iter().map(|(r, w)| (r.bytes(), w.bytes()));
+/// assert_eq!(abi_fuzz::shrink::causal_slice(iter, 3, []), [0, 2, 3]);
+/// ```
+pub fn causal_slice<K, R, W, I, E>(steps: I, target: usize, extra_roots: E) -> Vec<usize>
+where
+    K: Eq + Hash,
+    R: IntoIterator<Item = K>,
+    W: IntoIterator<Item = K>,
+    I: IntoIterator<Item = (R, W)>,
+    I::IntoIter: DoubleEndedIterator + ExactSizeIterator,
+    E: IntoIterator<Item = K>,
+{
+    let mut iter = steps.into_iter();
+    let len = iter.len();
+    if target >= len {
+        return Vec::new();
+    }
+    let Some((target_reads, _)) = iter.nth_back(len - 1 - target) else {
+        return Vec::new();
+    };
+    let mut needed: HashSet<K> = target_reads.into_iter().chain(extra_roots).collect();
+    let mut kept = vec![target];
+    let mut i = target;
+    while let Some((reads, writes)) = iter.next_back() {
+        i -= 1;
+        if needed.is_empty() {
+            break;
+        }
+        if writes
+            .into_iter()
+            .fold(false, |hit, k| needed.remove(&k) | hit)
+        {
+            kept.push(i);
+            needed.extend(reads);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 #[cfg(test)]
@@ -65,5 +126,44 @@ mod tests {
                 .eq([0..5, 5..10, 0..2, 2..4, 4..6, 6..8, 8..10])
         );
         assert!(cuts.eq((0..11).map(|i| i..i + 1)));
+    }
+
+    #[test]
+    fn causal_slice_cases() {
+        let slice = |steps: &[(&str, &str)], target, roots: &str| {
+            let iter = steps.iter().map(|(r, w)| (r.bytes(), w.bytes()));
+            causal_slice(iter, target, roots.bytes())
+        };
+
+        // empty, out-of-bounds, and trivial cases
+        assert!(slice(&[], 0, "").is_empty());
+        assert!(slice(&[("a", "b")], 1, "").is_empty());
+        assert_eq!(slice(&[("a", "b")], 0, ""), [0]);
+        assert_eq!(slice(&[("", "a"), ("", "")], 1, ""), [1]);
+
+        // transitive chain drops unrelated writers and steps after target
+        let chain = [
+            ("", "a"),
+            ("", "x"),
+            ("a", "b"),
+            ("x", "y"),
+            ("b", ""),
+            ("b", "a"),
+        ];
+        assert_eq!(slice(&chain, 4, ""), [0, 2, 4]);
+
+        // pure overwrite kills earlier writer
+        assert_eq!(slice(&[("", "a"), ("", "a"), ("a", "")], 2, ""), [1, 2]);
+        // read-modify-write keeps earlier writer
+        assert_eq!(slice(&[("", "a"), ("a", "a"), ("a", "")], 2, ""), [0, 1, 2]);
+        // partial overwrite keeps earlier writer for surviving key
+        assert_eq!(
+            slice(&[("", "ab"), ("", "a"), ("ab", "")], 2, ""),
+            [0, 1, 2]
+        );
+        // empty writes (e.g. reverted step) are skipped
+        assert_eq!(slice(&[("", "a"), ("a", ""), ("a", "")], 2, ""), [0, 2]);
+        // extra roots pull in invariant-read writers
+        assert_eq!(slice(&[("", "a"), ("", "b"), ("a", "")], 2, "b"), [0, 1, 2]);
     }
 }
