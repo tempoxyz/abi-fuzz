@@ -10,6 +10,7 @@
 //! point. Custom generators that want to override only specific types should
 //! hold a [`crate::generators::RandomGenerator`] field and delegate to it.
 
+use crate::width;
 use alloy_primitives::{Address, B256, Bytes, Function as SolFunction, I256, U256};
 use rand::{Rng, RngCore};
 
@@ -42,60 +43,36 @@ pub fn sample_function(rng: &mut dyn RngCore) -> SolFunction {
 /// Sample a `uint<bits>` uniformly over its full range. `bits` must be in `8..=256`.
 pub fn sample_uint(bits: usize, rng: &mut dyn RngCore) -> U256 {
     debug_assert!((8..=256).contains(&bits));
-    let raw = U256::from_be_bytes(sample_word(rng).0);
-    if bits == 256 {
-        raw
-    } else {
-        raw % (U256::from(1) << bits)
-    }
+    width::truncate(U256::from_be_bytes(sample_word(rng).0), bits)
 }
 
 /// Sample an `int<bits>` uniformly over its full range. `bits` must be in `8..=256`.
 pub fn sample_int(bits: usize, rng: &mut dyn RngCore) -> I256 {
     debug_assert!((8..=256).contains(&bits));
-    let raw = U256::from_be_bytes(sample_word(rng).0);
-    if bits == 256 {
-        I256::from_raw(raw)
-    } else {
-        let m = U256::from(1) << bits;
-        let v = raw % m;
-        let sign_bit = U256::from(1) << (bits - 1);
-        if v >= sign_bit {
-            I256::from_raw(v.wrapping_sub(m))
-        } else {
-            I256::from_raw(v)
-        }
-    }
+    width::sign_extend(U256::from_be_bytes(sample_word(rng).0), bits)
 }
 
 /// Sample a `uint<bits>` log-uniformly: pick a bit-width `b ∈ [0, bits]`
 /// uniformly, then sample uniformly in `[0, 2^b)`. Each magnitude bucket gets
 /// similar mass — much friendlier to bug-finding than full-range uniform.
+/// `bits` must be at most 256; `0` always yields zero.
 pub fn sample_uint_log_uniform(bits: usize, rng: &mut dyn RngCore) -> U256 {
-    debug_assert!((1..=256).contains(&bits));
-    let width = rng.random_range(0..=bits);
-    if width == 0 {
+    debug_assert!(bits <= 256);
+    let drawn_bits = rng.random_range(0..=bits);
+    if drawn_bits == 0 {
         return U256::ZERO;
     }
-    let raw = U256::from_be_bytes(sample_word(rng).0);
-    if width == 256 {
-        raw
-    } else {
-        raw % (U256::from(1) << width)
-    }
+    width::truncate(U256::from_be_bytes(sample_word(rng).0), drawn_bits)
 }
 
-/// Sample an `int<bits>` log-uniformly. Magnitude is drawn via
-/// [`sample_uint_log_uniform`] of width `bits-1`; sign flipped with 50%
-/// probability.
+/// Sample an `int<bits>` log-uniformly. A magnitude `m` is drawn via
+/// [`sample_uint_log_uniform`] of width `bits - 1`, then the result is `m` or
+/// `-m - 1` with 50% probability each, so both `intN::MIN` and `intN::MAX` are
+/// reachable and every magnitude class is equally likely on either sign.
 pub fn sample_int_log_uniform(bits: usize, rng: &mut dyn RngCore) -> I256 {
     debug_assert!((1..=256).contains(&bits));
-    let mag = sample_uint_log_uniform(bits.saturating_sub(1), rng);
-    if rng.random() {
-        I256::from_raw(mag)
-    } else {
-        -I256::from_raw(mag)
-    }
+    let magnitude = I256::from_raw(sample_uint_log_uniform(bits - 1, rng));
+    if rng.random() { magnitude } else { !magnitude }
 }
 
 /// Sample `bytes<n>` (1..=32) uniformly. Trailing bytes are zeroed to match `n`.

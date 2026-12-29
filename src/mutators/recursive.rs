@@ -21,9 +21,10 @@ use crate::{
         havoc as fz,
         seq::{ListMutator, SeqContext, SeqMutator},
     },
+    width,
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue, Word};
-use alloy_primitives::{Address, I256, Sign, U256};
+use alloy_primitives::{Address, I256, U256};
 use rand::{Rng, RngCore};
 use std::convert::Infallible;
 
@@ -140,8 +141,9 @@ impl<G: Generator> SeqContext for ArrayContext<'_, G> {
 }
 
 /// Pick one of `{arith, bit_flip, interesting_byte, interesting_word, interesting_dword}`
-/// uniformly and return the mutated `U256`, or `None` if the chosen mutation
-/// could not be applied (e.g. interesting_word on `uint8`).
+/// uniformly, apply it to the low `size / 8` bytes and return the mutated
+/// `U256`. Returns `None` if the chosen mutation could not be applied
+/// (e.g. interesting_word on `uint8`) or left the value unchanged.
 pub fn mutate_uint(val: U256, size: usize, rng: &mut dyn RngCore) -> Option<U256> {
     let mut bytes: [u8; 32] = val.to_be_bytes();
     let suffix = &mut bytes[32 - size / 8..];
@@ -153,13 +155,13 @@ pub fn mutate_uint(val: U256, size: usize, rng: &mut dyn RngCore) -> Option<U256
         4 => fz::interesting_dword(suffix, rng),
         _ => unreachable!(),
     };
-    if !ok {
-        return None;
-    }
-    validate_uint_mutation(val, U256::from_be_bytes(bytes), size)
+    let mutated = U256::from_be_bytes(bytes);
+    (ok && mutated != val).then_some(mutated)
 }
 
-/// Signed sibling of [`mutate_uint`].
+/// Signed sibling of [`mutate_uint`]. The mutated bytes are sign-extended from
+/// bit `size - 1`, so a mutation can cross zero and reach `intN::MIN` and
+/// `intN::MAX`.
 pub fn mutate_int(val: I256, size: usize, rng: &mut dyn RngCore) -> Option<I256> {
     let mut bytes: [u8; 32] = val.to_be_bytes();
     let suffix = &mut bytes[32 - size / 8..];
@@ -171,10 +173,8 @@ pub fn mutate_int(val: I256, size: usize, rng: &mut dyn RngCore) -> Option<I256>
         4 => fz::interesting_dword(suffix, rng),
         _ => unreachable!(),
     };
-    if !ok {
-        return None;
-    }
-    validate_int_mutation(val, I256::from_be_bytes(bytes), size)
+    let mutated = width::sign_extend(U256::from_be_bytes(bytes), size);
+    (ok && mutated != val).then_some(mutated)
 }
 
 /// Apply one of the byte-level mutators to the address bytes.
@@ -210,28 +210,4 @@ pub fn mutate_fixed_bytes(word: Word, size: usize, rng: &mut dyn RngCore) -> Opt
         return None;
     }
     Some(bytes)
-}
-
-fn validate_uint_mutation(original: U256, mutated: U256, size: usize) -> Option<U256> {
-    if mutated == original {
-        return None;
-    }
-    let max = if size < 256 {
-        (U256::from(1) << size) - U256::from(1)
-    } else {
-        U256::MAX
-    };
-    (mutated < max).then_some(mutated)
-}
-
-fn validate_int_mutation(original: I256, mutated: I256, size: usize) -> Option<I256> {
-    if mutated == original {
-        return None;
-    }
-    let max_abs = (U256::from(1) << (size - 1)) - U256::from(1);
-    match mutated.sign() {
-        Sign::Positive => mutated < I256::overflowing_from_sign_and_abs(Sign::Positive, max_abs).0,
-        Sign::Negative => mutated > I256::overflowing_from_sign_and_abs(Sign::Negative, max_abs).0,
-    }
-    .then_some(mutated)
 }

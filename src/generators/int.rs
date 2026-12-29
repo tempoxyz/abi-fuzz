@@ -1,110 +1,57 @@
 //! Mixed-distribution `Int` generator: edges + fixtures + uniform-by-bit-width.
 //!
 //! Mirrors [`super::UintGenerator`] for signed types. Edge sampling covers four
-//! quadrants — `±0`, near-`min`, near-`max` — to keep two's-complement boundary
-//! behaviour easy to hit. Uniform sampling does **not** cover `intN::MIN`
-//! exactly (it falls out of the abs encoding); the edge bias closes that gap.
+//! quadrants — near `min`, just below zero, just above zero, near `max` — to
+//! keep two's-complement boundary behaviour easy to hit.
 
-use alloy_primitives::{I256, Sign, U256};
+use super::{MixSource, MixWeights, sampler};
+use crate::width;
+use alloy_primitives::{I256, U256};
 use rand::{Rng, RngCore};
 
-use super::uint::{DEFAULT_EDGE_WEIGHT, DEFAULT_FIXTURES_WEIGHT, DEFAULT_RANDOM_WEIGHT};
-
-/// Mixed-distribution signed integer generator.
+/// Mixed-distribution signed integer generator for every `int` width.
 #[derive(Debug, Clone)]
 pub struct IntGenerator {
-    bits: usize,
+    /// Sorted by the smallest width that holds each fixture, so the fixtures
+    /// that fit a width form a prefix.
     fixtures: Vec<I256>,
-    edge_weight: u32,
-    fixtures_weight: u32,
-    random_weight: u32,
+    weights: MixWeights,
 }
 
 impl IntGenerator {
-    /// Construct a generator for `Int(bits)` with the given fixtures.
-    pub fn new(bits: usize, fixtures: impl IntoIterator<Item = I256>) -> Self {
-        Self {
-            bits,
-            fixtures: fixtures.into_iter().collect(),
-            edge_weight: DEFAULT_EDGE_WEIGHT,
-            fixtures_weight: DEFAULT_FIXTURES_WEIGHT,
-            random_weight: DEFAULT_RANDOM_WEIGHT,
-        }
+    /// Construct a generator from caller fixtures and source weights.
+    ///
+    /// # Panics
+    ///
+    /// If the weights sum to zero or overflow `u32`.
+    pub fn new(fixtures: impl IntoIterator<Item = I256>, weights: MixWeights) -> Self {
+        weights.assert_valid();
+        let mut fixtures: Vec<_> = fixtures.into_iter().collect();
+        fixtures.sort_unstable_by_key(|&fixture| width::int_width(fixture));
+        Self { fixtures, weights }
     }
 
-    /// Override the default edge / fixtures / random weights.
-    pub fn with_weights(mut self, edge: u32, fixtures: u32, random: u32) -> Self {
-        self.edge_weight = edge;
-        self.fixtures_weight = fixtures;
-        self.random_weight = random;
-        self
-    }
-
-    /// Bit-width this generator was configured with.
-    pub const fn bits(&self) -> usize {
-        self.bits
-    }
-
-    /// Generate one value.
-    pub fn next(&self, rng: &mut dyn RngCore) -> I256 {
-        let total = self.edge_weight + self.fixtures_weight + self.random_weight;
-        let bias = rng.random_range(0..total);
-        if bias < self.edge_weight {
-            self.edge(rng)
-        } else if bias < self.edge_weight + self.fixtures_weight {
-            self.fixture_or_random(rng)
-        } else {
-            self.random(rng)
-        }
-    }
-
-    fn edge(&self, rng: &mut dyn RngCore) -> I256 {
-        let offset = I256::from_raw(U256::from(rng.random_range(0..4u32)));
-        let umax: U256 = (U256::from(1) << (self.bits - 1)) - U256::from(1);
-        match rng.random_range(0..4u32) {
-            0 => {
-                I256::overflowing_from_sign_and_abs(Sign::Negative, umax + U256::from(1)).0 + offset
+    /// Generate one `int<bits>` value. Fixtures outside the `int<bits>` range
+    /// are never returned; when none fit, a fixture draw falls back to a random
+    /// value.
+    pub fn next(&self, bits: usize, rng: &mut dyn RngCore) -> I256 {
+        let fitting = &self.fixtures[..self
+            .fixtures
+            .partition_point(|&fixture| width::int_width(fixture) <= bits)];
+        match self.weights.pick(rng) {
+            MixSource::Edge => {
+                let offset = I256::from_raw(U256::from(rng.random_range(0..4u32)));
+                match rng.random_range(0..4u32) {
+                    0 => width::int_min(bits) + offset,
+                    1 => -offset - I256::ONE,
+                    2 => offset,
+                    _ => width::int_max(bits) - offset,
+                }
             }
-            1 => -offset - I256::ONE,
-            2 => offset,
-            3 => I256::overflowing_from_sign_and_abs(Sign::Positive, umax).0 - offset,
-            _ => unreachable!(),
-        }
-    }
-
-    fn fixture_or_random(&self, rng: &mut dyn RngCore) -> I256 {
-        if self.fixtures.is_empty() {
-            return self.random(rng);
-        }
-        let idx = rng.random_range(0..self.fixtures.len());
-        self.fixtures[idx]
-    }
-
-    fn random(&self, rng: &mut dyn RngCore) -> I256 {
-        let b = rng.random_range(0..=self.bits);
-        if b == 0 {
-            return I256::ZERO;
-        }
-        let mut higher: u128 = rng.random();
-        let mut lower: u128 = rng.random();
-        match b - 1 {
-            x if x < 128 => {
-                lower &= (1u128 << x) - 1;
-                higher = 0;
+            MixSource::Fixture if !fitting.is_empty() => {
+                fitting[rng.random_range(0..fitting.len())]
             }
-            x if (128..256).contains(&x) => higher &= (1u128 << (x - 128)) - 1,
-            _ => {}
-        };
-        let mut limbs = [0u64; 4];
-        limbs[0] = lower as u64;
-        limbs[1] = (lower >> 64) as u64;
-        limbs[2] = higher as u64;
-        limbs[3] = (higher >> 64) as u64;
-        let sign = if rng.random::<bool>() {
-            Sign::Positive
-        } else {
-            Sign::Negative
-        };
-        I256::overflowing_from_sign_and_abs(sign, U256::from_limbs(limbs)).0
+            MixSource::Fixture | MixSource::Random => sampler::sample_int_log_uniform(bits, rng),
+        }
     }
 }
