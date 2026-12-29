@@ -7,8 +7,7 @@ pub trait DonorPool<T> {
     /// Lookup failure.
     type Error;
 
-    /// A missing or empty donor makes the default strategy splice the input with itself and
-    /// skip interleaving.
+    /// A missing or empty donor makes the default strategy self-splice and skip interleaving.
     fn pick(&mut self, rng: &mut dyn RngCore) -> Result<Option<&[T]>, Self::Error>;
 }
 
