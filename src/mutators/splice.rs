@@ -18,7 +18,7 @@ use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
 /// Splice a same-typed subtree from a [`Dictionary`] into a uniformly random
-/// node of the input tree. See module docs.
+/// node of the input tree, leaving the value untouched on a dictionary miss.
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,
