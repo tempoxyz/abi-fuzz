@@ -46,13 +46,9 @@ pub fn deletions(len: usize) -> impl Iterator<Item = Range<usize>> {
 /// ```
 /// use abi_fuzz::shrink::causal_slice;
 ///
-/// let steps: &[(&[u8], &[u8])] = &[
-///     (&[], &[1]),
-///     (&[], &[2]),
-///     (&[1], &[3]),
-///     (&[3], &[]),
-/// ];
-/// assert_eq!(causal_slice(steps.iter().copied(), 3, []), [0, 2, 3]);
+/// let steps = [("", "a"), ("", "b"), ("a", "c"), ("c", "")];
+/// let iter = steps.into_iter().map(|(r, w)| (r.bytes(), w.bytes()));
+/// assert_eq!(causal_slice(iter, 3, []), [0, 2, 3]);
 /// ```
 pub fn causal_slice<K, R, W, I, E>(steps: I, target: usize, extra_roots: E) -> Vec<usize>
 where
@@ -129,67 +125,40 @@ mod tests {
 
     #[test]
     fn causal_slice_cases() {
-        type Step<'a> = (&'a [u8], &'a [u8]);
-        type Case<'a> = (&'a str, &'a [Step<'a>], usize, &'a [u8], &'a [usize]);
-        let cases: &[Case<'_>] = &[
-            ("empty", &[], 0, &[], &[]),
-            ("out_of_bounds", &[(&[1], &[2])], 1, &[], &[]),
-            ("single_step", &[(&[1], &[2])], 0, &[], &[0]),
-            ("target_no_reads", &[(&[], &[1]), (&[], &[])], 1, &[], &[1]),
-            (
-                "transitive_drops_unrelated",
-                &[
-                    (&[], &[1]),
-                    (&[], &[9]),
-                    (&[1], &[2]),
-                    (&[9], &[8]),
-                    (&[2], &[]),
-                    (&[2], &[1]),
-                ],
-                4,
-                &[],
-                &[0, 2, 4],
-            ),
-            (
-                "pure_overwrite_kills_earlier_writer",
-                &[(&[], &[1]), (&[], &[1]), (&[1], &[])],
-                2,
-                &[],
-                &[1, 2],
-            ),
-            (
-                "read_modify_write_keeps_earlier_writer",
-                &[(&[], &[1]), (&[1], &[1]), (&[1], &[])],
-                2,
-                &[],
-                &[0, 1, 2],
-            ),
-            (
-                "partial_overwrite_keeps_earlier_for_other_key",
-                &[(&[], &[1, 2]), (&[], &[1]), (&[1, 2], &[])],
-                2,
-                &[],
-                &[0, 1, 2],
-            ),
-            (
-                "empty_writes_skipped",
-                &[(&[], &[1]), (&[1], &[]), (&[1], &[])],
-                2,
-                &[],
-                &[0, 2],
-            ),
-            (
-                "extra_roots_pulls_in_invariant_writer",
-                &[(&[], &[1]), (&[], &[2]), (&[1], &[])],
-                2,
-                &[2],
-                &[0, 1, 2],
-            ),
-        ];
+        let slice = |steps: &[(&str, &str)], target, roots: &str| {
+            let iter = steps.iter().map(|(r, w)| (r.bytes(), w.bytes()));
+            causal_slice(iter, target, roots.bytes())
+        };
 
-        for &(name, steps, target, roots, expected) in cases {
-            let actual = causal_slice(steps.iter().copied(), target, roots);
-            assert_eq!(actual, expected, "case {name}");
-        }
+        // empty, out-of-bounds, and trivial cases
+        assert!(slice(&[], 0, "").is_empty());
+        assert!(slice(&[("a", "b")], 1, "").is_empty());
+        assert_eq!(slice(&[("a", "b")], 0, ""), [0]);
+        assert_eq!(slice(&[("", "a"), ("", "")], 1, ""), [1]);
+
+        // transitive chain drops unrelated writers and steps after target
+        let chain = [
+            ("", "a"),
+            ("", "x"),
+            ("a", "b"),
+            ("x", "y"),
+            ("b", ""),
+            ("b", "a"),
+        ];
+        assert_eq!(slice(&chain, 4, ""), [0, 2, 4]);
+
+        // pure overwrite kills earlier writer
+        assert_eq!(slice(&[("", "a"), ("", "a"), ("a", "")], 2, ""), [1, 2]);
+        // read-modify-write keeps earlier writer
+        assert_eq!(slice(&[("", "a"), ("a", "a"), ("a", "")], 2, ""), [0, 1, 2]);
+        // partial overwrite keeps earlier writer for surviving key
+        assert_eq!(
+            slice(&[("", "ab"), ("", "a"), ("ab", "")], 2, ""),
+            [0, 1, 2]
+        );
+        // empty writes (e.g. reverted step) are skipped
+        assert_eq!(slice(&[("", "a"), ("a", ""), ("a", "")], 2, ""), [0, 2]);
+        // extra roots pull in invariant-read writers
+        assert_eq!(slice(&[("", "a"), ("", "b"), ("a", "")], 2, "b"), [0, 1, 2]);
     }
 }
