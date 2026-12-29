@@ -12,11 +12,7 @@ use alloy_primitives::U256;
 use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
 
 fn call() -> Call<()> {
-    Call::new(
-        (),
-        Function::parse("transfer(address,uint256,bytes)").unwrap(),
-    )
-    .unwrap()
+    Call::try_from(Function::parse("transfer(address,uint256,bytes)").unwrap()).unwrap()
 }
 
 #[test]

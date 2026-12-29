@@ -58,9 +58,7 @@ impl<TKind: Ord, TSite: Ord> IdRemap<TKind, TSite> {
         if self.is_empty() {
             return None;
         }
-        let Ok(mut args) = call.decode(calldata) else {
-            return None;
-        };
+        let mut args = call.decode(calldata).ok()?;
         let mut rewritten = false;
         let mut kinds = kinds.into_iter();
         // Decoded arguments are always a tuple.

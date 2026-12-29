@@ -67,8 +67,8 @@ fn main() -> Result<()> {
     assert!(
         calls
             .iter()
-            .map(|call| &call.1)
-            .eq(edited.iter().map(|call| &call.1))
+            .map(|(_, input)| input)
+            .eq(edited.iter().map(|(_, input)| input))
     );
     // The amount happens to equal the old ID and must stay unchanged.
     assert_eq!(

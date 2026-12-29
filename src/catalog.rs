@@ -116,7 +116,7 @@ impl<I> Call<I> {
         DynSolValue::Tuple(types.iter().map(|ty| generator.generate(ty, rng)).collect())
     }
 
-    /// Mutate one uniformly chosen argument of `args` with its type.
+    /// Mutate one uniformly chosen argument of `args`, a value of [`Self::params`], with its type.
     /// Returns `false` if there are no arguments or `mutator` left the chosen one untouched.
     pub fn mutate_arg(
         &self,
@@ -135,23 +135,26 @@ impl<I> Call<I> {
     }
 
     /// Decode the arguments after the selector, ignoring trailing bytes. Errors with
-    /// `SelectorMismatch`, or `TypeCheckFail` when a value does not [`conform`](conforms).
+    /// `SelectorMismatch`, a decoding error, or `TypeCheckFail` when a value does not
+    /// [`conform`](conforms).
     pub fn decode(&self, calldata: &[u8]) -> Result<DynSolValue> {
-        let args =
+        let data =
             calldata
                 .strip_prefix(&self.selector)
                 .ok_or_else(|| Error::SelectorMismatch {
                     expected: self.selector.into(),
-                    actual: Selector::right_padding_from(&calldata[..calldata.len().min(4)]),
+                    actual: Selector::right_padding_from(
+                        &calldata[..calldata.len().min(self.selector.len())],
+                    ),
                 })?;
-        let value = self.params.abi_decode_sequence(args)?;
-        if !conforms(&self.params, &value) {
+        let args = self.params.abi_decode_sequence(data)?;
+        if !conforms(&self.params, &args) {
             return Err(Error::SolTypes(alloy_sol_types::Error::TypeCheckFail {
                 expected_type: self.params.sol_type_name(),
-                data: hex::encode(args),
+                data: hex::encode(data),
             }));
         }
-        Ok(value)
+        Ok(args)
     }
 
     /// The selector followed by the ABI-encoded `args`.
