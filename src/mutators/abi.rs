@@ -63,15 +63,12 @@ impl<TKind: Ord, TSite: Ord> IdRemap<TKind, TSite> {
         };
         let mut rewritten = false;
         let mut kinds = kinds.into_iter();
+        // Decoded arguments are always a tuple.
         for i in 0..args.as_tuple()?.len() {
             let kind = kinds.next().flatten();
             let DynSolValue::Uint(id, bits) = args.as_tuple()?[i] else {
                 continue;
             };
-            // Alloy can round-trip dirty high bits on narrow integers.
-            if id.bit_len() > bits {
-                return None;
-            }
             let Some((producer, new)) = kind.and_then(|kind| self.changed.get(&(kind, id))) else {
                 continue;
             };

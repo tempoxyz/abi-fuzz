@@ -23,8 +23,8 @@ fn call() -> Call<()> {
 fn baseline_random() {
     let mut rng = StdRng::seed_from_u64(0);
     let call = call();
-    let cd = call.encode(&RandomGenerator::default().generate(call.params(), &mut rng));
-    assert_eq!(&cd.unwrap()[..4], &call.selector);
+    let cd = call.encode(&call.generate_args(&mut RandomGenerator::default(), &mut rng));
+    assert_eq!(cd.unwrap()[..4], call.selector());
 }
 
 // ── User-defined: a uint generator biased toward 0 / U256::MAX boundaries ─────
@@ -52,8 +52,14 @@ impl Generator for BoundaryUint {
 fn user_extends_generator() {
     let mut rng = StdRng::seed_from_u64(1);
     let call = call();
-    let args = BoundaryUint(RandomGenerator::default()).generate(call.params(), &mut rng);
-    assert!(call.encode(&args).is_ok());
+    let mut generator = BoundaryUint(RandomGenerator::default());
+    let boundaries = (0..100)
+        .filter(|_| {
+            let args = call.generate_args(&mut generator, &mut rng);
+            matches!(args.as_tuple().unwrap()[1], DynSolValue::Uint(v, _) if v.is_zero() || v == U256::MAX)
+        })
+        .count();
+    assert!(boundaries > 5, "{boundaries}");
 }
 
 // ── User-defined: throw away the value, sample a fresh one ────────────────────
@@ -77,7 +83,7 @@ fn user_composes_mutators() {
     };
 
     let call = call();
-    let mut current = RandomGenerator::default().generate(call.params(), &mut rng);
+    let mut current = call.generate_args(&mut RandomGenerator::default(), &mut rng);
     for _ in 0..5 {
         assert!(mutator.mutate(call.params(), &mut current, &mut rng));
     }

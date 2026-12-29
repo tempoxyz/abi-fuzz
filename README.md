@@ -21,19 +21,19 @@ alloy-primitives = "1.5"
 
 ## Generate a call
 
-A `Call` resolves a function's argument types once. Generate the arguments as one
-tuple of `Call::params` and encode them with the four-byte selector. Keep one
-seeded `Runner` per worker for reproducible draws.
+A `Call` resolves a function's argument types once. Generate each argument from
+its type as one tuple and encode it with the four-byte selector. Keep one seeded
+`Runner` per worker for reproducible draws.
 
 ```rust
-use abi_fuzz::{Call, Generator, Runner, generators::RandomGenerator};
+use abi_fuzz::{Call, Runner, generators::RandomGenerator};
 use alloy_json_abi::Function;
 
 let transfer = Call::new((), Function::parse("transfer(address,uint256)").unwrap()).unwrap();
 let mut rng = Runner::seeded([7; 32]);
-let args = RandomGenerator::default().generate(transfer.params(), &mut rng);
+let args = transfer.generate_args(&mut RandomGenerator::default(), &mut rng);
 let input = transfer.encode(&args).unwrap();
-assert_eq!(&input[..4], transfer.selector.as_slice());
+assert_eq!(input[..4], transfer.selector());
 ```
 
 For many targets, build a `Catalog` once and use `matching` to look up candidate
@@ -42,12 +42,12 @@ functions. Resolve selector collisions against the call target in your harness.
 ## Reuse observed values
 
 Feed decoded values into a `TokenSet` under their exact ABI types.
-Decode calldata into its argument tuple and mutate it with any `Mutator`.
-`SpliceMutator` replaces a randomly selected node, including the tuple itself,
-with a value of the same type. A dictionary miss leaves it unchanged.
+Decode calldata into its argument tuple. `Call::mutate_arg` picks an argument
+and `SpliceMutator` replaces a randomly selected node with a value of the same
+type. A dictionary miss leaves it unchanged.
 
 ```rust
-use abi_fuzz::{Call, Mutator, Runner, TokenSet, mutators::SpliceMutator};
+use abi_fuzz::{Call, Runner, TokenSet, mutators::SpliceMutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_json_abi::Function;
 
@@ -56,14 +56,13 @@ let input = close.encode(&DynSolValue::Tuple(vec![1u64.into()])).unwrap();
 let mut known = TokenSet::new(Some(256));
 assert!(known.insert(DynSolType::Uint(64), 7u64.into()));
 
-let mut rng = Runner::seeded([1; 32]);
+let mut rng = Runner::seeded([7; 32]);
 let mut args = close.decode(&input).unwrap();
-assert!(SpliceMutator::new(&known).mutate(close.params(), &mut args, &mut rng));
+assert!(close.mutate_arg(&mut SpliceMutator::new(&known), &mut args, &mut rng));
 assert_eq!(args, DynSolValue::Tuple(vec![7u64.into()]));
 ```
 
-Use `RecursiveMutator` to perturb existing values without a dictionary. On an
-argument tuple it mutates one argument per call; call it again for more. Its
+Use `RecursiveMutator` to perturb existing values without a dictionary. Its
 hook can take over values of chosen types at any depth, such as nested addresses.
 For custom policies, see the [`Generator` example](src/lib.rs) and
 [token storage and mutation example](examples/tokens.rs).

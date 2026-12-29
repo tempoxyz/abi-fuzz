@@ -19,18 +19,20 @@ fn binding(param: &Param) -> Option<(&str, &str)> {
 fn main() -> Result<()> {
     let open = Call::new((), Function::parse("open() returns (uint64 id)")?)?;
     let close = Call::new((), Function::parse("close(uint64 id, uint64 amount)")?)?;
-    let args = DynSolValue::Tuple;
     let mut calls: Vec<(&Call<()>, Bytes)> = vec![
-        (&open, open.encode(&args(vec![]))?),
-        (&open, open.encode(&args(vec![]))?),
-        (&close, close.encode(&args(vec![2u64.into(), 2u64.into()]))?),
+        (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
+        (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
+        (
+            &close,
+            close.encode(&DynSolValue::Tuple(vec![2u64.into(), 2u64.into()]))?,
+        ),
     ];
 
     // Keep results indexed by original position, even for identical calls.
     let mut original = Contract::default();
     let mut saved = Vec::with_capacity(calls.len());
     for (call, input) in &calls {
-        saved.push(original.execute(&call.function, input)?);
+        saved.push(original.execute(call.function(), input)?);
     }
     assert_eq!(original.closed, Some((U256::from(2), U256::from(2))));
 
@@ -71,7 +73,7 @@ fn main() -> Result<()> {
     // The amount happens to equal the old ID and must stay unchanged.
     assert_eq!(
         calls[1].1,
-        close.encode(&args(vec![1u64.into(), 2u64.into()]))?
+        close.encode(&DynSolValue::Tuple(vec![1u64.into(), 2u64.into()]))?
     );
     Ok(())
 }
@@ -94,7 +96,7 @@ impl Contract {
         let mut ids = IdRemap::default();
         let mut outputs = Vec::with_capacity(candidate.len());
         for (site, (call, input)) in sites.zip(candidate) {
-            let func = &call.function;
+            let func = call.function();
             if let Some(repaired) = ids.rewrite(site, call, input, func.inputs.iter().map(binding))
             {
                 *input = repaired;

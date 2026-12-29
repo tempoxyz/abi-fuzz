@@ -1,6 +1,8 @@
-use alloy_dyn_abi::{DynSolType, DynSolValue, Error, Result, Specifier};
+use crate::{Generator, Mutator, conforms};
+use alloy_dyn_abi::{DynSolType, DynSolValue, Error, Result};
 use alloy_json_abi::{Function, StateMutability};
-use alloy_primitives::Bytes;
+use alloy_primitives::{Bytes, Selector, hex};
+use rand::{RngCore, seq::IteratorRandom};
 use std::collections::HashMap;
 
 /// ABI functions grouped by selector, including collisions across interfaces.
@@ -58,19 +60,15 @@ impl<I> Catalog<I> {
 /// One ABI function with its argument types resolved once for repeated decoding and encoding.
 #[derive(Debug)]
 pub struct Call<I> {
-    /// Caller-defined interface identity.
-    pub interface: I,
-    /// ABI including parameter names and return types.
-    pub function: Function,
-    /// Four-byte function selector, not necessarily unique.
-    pub selector: [u8; 4],
-    /// True for view and pure functions.
-    pub view: bool,
+    interface: I,
+    function: Function,
+    selector: [u8; 4],
+    view: bool,
     params: DynSolType,
 }
 
 impl<I> Call<I> {
-    /// Resolve the input types, keeping struct names. Returns an error for an invalid input type.
+    /// Resolve the input types. Returns an error for an invalid input type.
     pub fn new(interface: I, function: Function) -> Result<Self> {
         Ok(Self {
             interface,
@@ -83,11 +81,31 @@ impl<I> Call<I> {
                 function
                     .inputs
                     .iter()
-                    .map(Specifier::<DynSolType>::resolve)
+                    .map(|p| p.selector_type().parse())
                     .collect::<Result<_>>()?,
             ),
             function,
         })
+    }
+
+    /// Caller-defined interface identity.
+    pub fn interface(&self) -> &I {
+        &self.interface
+    }
+
+    /// ABI including parameter names and return types.
+    pub fn function(&self) -> &Function {
+        &self.function
+    }
+
+    /// Four-byte function selector, not necessarily unique.
+    pub fn selector(&self) -> [u8; 4] {
+        self.selector
+    }
+
+    /// True for view and pure functions.
+    pub fn view(&self) -> bool {
+        self.view
     }
 
     /// The arguments' type: a tuple of the input types in ABI order.
@@ -95,20 +113,58 @@ impl<I> Call<I> {
         &self.params
     }
 
-    /// Decode the arguments after the selector, which is not checked, ignoring trailing bytes.
+    /// Generate each argument with `generator` from its own type, as one tuple.
+    pub fn generate_args(
+        &self,
+        generator: &mut impl Generator,
+        rng: &mut dyn RngCore,
+    ) -> DynSolValue {
+        let types = self.params.as_tuple().unwrap_or_default();
+        DynSolValue::Tuple(types.iter().map(|ty| generator.generate(ty, rng)).collect())
+    }
+
+    /// Mutate one uniformly chosen argument of `args` with its type.
+    /// Returns `false` if there are no arguments or `mutator` left the chosen one untouched.
+    pub fn mutate_arg(
+        &self,
+        mutator: &mut impl Mutator,
+        args: &mut DynSolValue,
+        rng: &mut dyn RngCore,
+    ) -> bool {
+        let DynSolValue::Tuple(values) = args else {
+            return false;
+        };
+        values
+            .iter_mut()
+            .zip(self.params.as_tuple().unwrap_or_default())
+            .choose(rng)
+            .is_some_and(|(value, ty)| mutator.mutate(ty, value, rng))
+    }
+
+    /// Decode the arguments after the selector, ignoring trailing bytes. Errors with
+    /// `SelectorMismatch`, or `TypeCheckFail` when a value does not [`conform`](conforms).
     pub fn decode(&self, calldata: &[u8]) -> Result<DynSolValue> {
-        let args = calldata
-            .get(4..)
-            .ok_or(Error::SolTypes(alloy_sol_types::Error::Overrun))?;
-        self.params.abi_decode_sequence(args)
+        let args =
+            calldata
+                .strip_prefix(&self.selector)
+                .ok_or_else(|| Error::SelectorMismatch {
+                    expected: self.selector.into(),
+                    actual: Selector::right_padding_from(&calldata[..calldata.len().min(4)]),
+                })?;
+        let value = self.params.abi_decode_sequence(args)?;
+        if !conforms(&self.params, &value) {
+            return Err(Error::SolTypes(alloy_sol_types::Error::TypeCheckFail {
+                expected_type: self.params.sol_type_name(),
+                data: hex::encode(args),
+            }));
+        }
+        Ok(value)
     }
 
     /// The selector followed by the ABI-encoded `args`.
-    /// Returns a type mismatch unless `args` match [`Self::params`].
+    /// Returns a type mismatch unless `args` [`conform`](conforms) to [`Self::params`].
     pub fn encode(&self, args: &DynSolValue) -> Result<Bytes> {
-        let encoded = self
-            .params
-            .matches(args)
+        let encoded = conforms(&self.params, args)
             .then(|| args.abi_encode_sequence())
             .flatten()
             .ok_or_else(|| Error::TypeMismatch {
@@ -122,21 +178,22 @@ impl<I> Call<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Generator, Runner, generators::RandomGenerator};
+    use crate::{
+        Runner,
+        generators::RandomGenerator,
+        mutators::{NoHook, RecursiveMutator},
+    };
     use alloy_dyn_abi::JsonAbiExt;
-    use alloy_json_abi::InternalType;
+    use alloy_primitives::U256;
+    use alloy_sol_types::Error::TypeCheckFail;
 
     #[test]
     fn round_trips_struct_arguments() {
-        let mut function = Function::parse("f((uint64 id, bytes data) s, uint8 x)").unwrap();
-        function.inputs[0].internal_type = Some(InternalType::Struct {
-            contract: None,
-            ty: "S".into(),
-        });
+        let function = Function::parse("f((uint64 id, bytes data) s, uint8 x)").unwrap();
         let call = Call::new((), function).unwrap();
-        let args = RandomGenerator::default().generate(call.params(), &mut Runner::seeded([1; 32]));
-        assert!(
-            matches!(&args.as_tuple().unwrap()[0], DynSolValue::CustomStruct { name, .. } if name == "S")
+        let args = call.generate_args(
+            &mut RandomGenerator::default(),
+            &mut Runner::seeded([1; 32]),
         );
         let calldata = call.encode(&args).unwrap();
         assert_eq!(
@@ -149,18 +206,51 @@ mod tests {
     }
 
     #[test]
-    fn rejects_short_calldata_and_mismatched_args() {
+    fn decode_checks_selector_and_conformance_and_ignores_trailing_bytes() {
         let call = Call::new((), Function::parse("f(uint8)").unwrap()).unwrap();
+        let args = DynSolValue::Tuple(vec![1u8.into()]);
+        let mut calldata = call.encode(&args).unwrap().to_vec();
+        let mismatch = |actual: &[u8]| Error::SelectorMismatch {
+            expected: call.selector.into(),
+            actual: Selector::right_padding_from(actual),
+        };
+        assert_eq!(call.decode(&calldata[..3]), Err(mismatch(&calldata[..3])));
+        calldata.push(0xff);
+        assert_eq!(call.decode(&calldata), Ok(args));
+        calldata[34] = 1;
         assert_eq!(
-            call.decode(&[0; 3]),
-            Err(Error::SolTypes(alloy_sol_types::Error::Overrun))
+            call.decode(&calldata),
+            Err(Error::SolTypes(TypeCheckFail {
+                expected_type: "(uint8,)".into(),
+                data: hex::encode(&calldata[4..]),
+            }))
         );
-        assert_eq!(
-            call.encode(&DynSolValue::Tuple(vec![1u16.into()])),
+        calldata[0] ^= 1;
+        assert_eq!(call.decode(&calldata), Err(mismatch(&calldata[..4])));
+    }
+
+    #[test]
+    fn mutate_arg_is_false_without_arguments() {
+        let call = Call::new((), Function::parse("f()").unwrap()).unwrap();
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), NoHook);
+        let mut args = DynSolValue::Tuple(vec![]);
+        assert!(!call.mutate_arg(&mut mutator, &mut args, &mut Runner::seeded([1; 32])));
+    }
+
+    #[test]
+    fn encode_rejects_nonconforming_args() {
+        let call = Call::new((), Function::parse("f(uint8)").unwrap()).unwrap();
+        let mismatch = |actual: &str| {
             Err(Error::TypeMismatch {
                 expected: "(uint8,)".into(),
-                actual: "(uint16,)".into(),
+                actual: actual.into(),
             })
+        };
+        assert_eq!(
+            call.encode(&DynSolValue::Tuple(vec![1u16.into()])),
+            mismatch("(uint16,)")
         );
+        let dirty = DynSolValue::Tuple(vec![DynSolValue::Uint(U256::from(256), 8)]);
+        assert_eq!(call.encode(&dirty), mismatch("(uint8,)"));
     }
 }
