@@ -11,7 +11,7 @@
 //! hold a [`crate::generators::RandomGenerator`] field and delegate to it.
 
 use crate::width;
-use alloy_primitives::{Address, B256, Bytes, Function as SolFunction, I256, U256};
+use alloy_primitives::{Address, B256, Function as SolFunction, I256, U256};
 use rand::{Rng, RngCore};
 
 /// Sample a uniform random `bool`.
@@ -86,34 +86,66 @@ pub fn sample_fixed_bytes(n: usize, rng: &mut dyn RngCore) -> B256 {
 }
 
 /// Sample dynamic `bytes` of length in `0..=max_len`.
-pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Bytes {
+pub fn sample_bytes(max_len: usize, rng: &mut dyn RngCore) -> Vec<u8> {
     let len = rng.random_range(0..=max_len);
     let mut buf = vec![0u8; len];
     rng.fill_bytes(&mut buf);
-    Bytes::from(buf)
+    buf
 }
 
-/// Sample a `string` of `0..=max_len` codepoints. 80% ASCII, 15% 2-byte, 5% 3-byte BMP
-/// (skipping the surrogate range so output is always valid UTF-8).
+/// Sample a `string` of `0..=max_len` UTF-8 bytes. Chars are 80% printable ASCII, 12% 2-byte,
+/// 5% 3-byte and 3% 4-byte, uniform over each width's scalars and narrowed to fit the length.
 pub fn sample_string(max_len: usize, rng: &mut dyn RngCore) -> String {
     let len = rng.random_range(0..=max_len);
     let mut s = String::with_capacity(len);
-    for _ in 0..len {
-        let codepoint: u32 = match rng.random_range(0u8..100) {
-            0..80 => rng.random_range(0x20..0x7f),
-            80..95 => rng.random_range(0x80..0x800),
-            _ => {
-                let c = rng.random_range(0x800..0xffff);
-                if (0xd800..=0xdfff).contains(&c) {
-                    0xe000
-                } else {
-                    c
-                }
-            }
+    while s.len() < len {
+        let width = match rng.random_range(0u8..100) {
+            0..80 => 1,
+            80..92 => 2,
+            92..97 => 3,
+            _ => 4,
+        };
+        let codepoint: u32 = match width.min(len - s.len()) {
+            1 => rng.random_range(0x20..0x7f),
+            2 => rng.random_range(0x80..0x800),
+            // Skips the surrogates U+D800..=U+DFFF.
+            3 => match rng.random_range(0x800..0xf800) {
+                c @ ..0xd800 => c,
+                c => c + 0x800,
+            },
+            _ => rng.random_range(0x10000..=0x10ffff),
         };
         if let Some(ch) = char::from_u32(codepoint) {
             s.push(ch);
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample_string;
+    use rand::{SeedableRng, rngs::StdRng};
+    use test_case::test_case;
+
+    #[test_case(0)]
+    #[test_case(1)]
+    #[test_case(2)]
+    #[test_case(3)]
+    #[test_case(4)]
+    #[test_case(96)]
+    fn strings_stay_within_max_len_bytes(max_len: usize) {
+        let mut rng = StdRng::seed_from_u64(0);
+        for _ in 0..2_000 {
+            assert!(sample_string(max_len, &mut rng).len() <= max_len);
+        }
+    }
+
+    #[test]
+    fn strings_reach_four_byte_chars_without_a_surrogate_spike() {
+        let mut rng = StdRng::seed_from_u64(0);
+        let all: String = (0..2_000).map(|_| sample_string(96, &mut rng)).collect();
+        assert!(all.chars().any(|c| c.len_utf8() == 4));
+        assert!(all.matches('\u{e000}').count() <= 2);
+    }
 }
