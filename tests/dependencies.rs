@@ -1,14 +1,17 @@
 use abi_fuzz::{
     Runner,
-    mutators::{IdRemap, seq::ListEdit},
+    mutators::{
+        IdRemap,
+        seq::{ListEdit, ListMutation, ListMutator, delete_at, repeat_insert, swap_distinct},
+    },
 };
 use alloy_dyn_abi::JsonAbiExt;
 use alloy_json_abi::Function;
 use alloy_primitives::U256;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 
 #[test]
-fn edits_preserve_origins_and_skip_without_drawing() {
+fn edits_preserve_origins_and_seeded_draws() {
     let mut rng = Runner::seeded([17; 32]);
     let mut reference = Runner::seeded([17; 32]);
     assert_eq!(ListEdit::repeat(1, 0..0, &mut rng), None);
@@ -21,29 +24,66 @@ fn edits_preserve_origins_and_skip_without_drawing() {
 
     for len in 1..32 {
         let original: Vec<_> = (0..len).collect();
-        for _ in 0..32 {
-            let edits = [
-                ListEdit::delete(len, &mut rng),
-                ListEdit::swap(len, &mut rng),
-                ListEdit::repeat(len, 0..5, &mut rng),
-            ];
-            for edit in edits.into_iter().flatten() {
-                let mut edited = original.clone();
-                edit.apply(&mut edited);
-                let expected_len = match edit {
-                    ListEdit::Delete(_) => len - 1,
-                    ListEdit::Swap(..) => len,
-                    ListEdit::Repeat { count, .. } => len + count.get(),
-                };
-                assert_eq!(edited.len(), expected_len);
-                assert_ne!(edited, original);
-                assert_eq!(&edited[..edit.start()], &original[..edit.start()]);
-                for (i, &source) in edited.iter().enumerate() {
-                    assert_eq!(edit.origin(i), source);
-                }
+        let check = |edit: ListEdit, expected: Vec<usize>| {
+            let mut edited = original.clone();
+            edit.apply(&mut edited);
+            assert_eq!(edited, expected);
+            assert_eq!(&edited[..edit.start()], &original[..edit.start()]);
+            for (i, &source) in edited.iter().enumerate() {
+                assert_eq!(edit.origin(i), source);
             }
+        };
+        for _ in 0..32 {
+            if len > 1 {
+                check(
+                    ListEdit::delete(len, &mut rng).unwrap(),
+                    delete_at(&original, 0..len, &mut reference),
+                );
+                assert_eq!(rng.next_u64(), reference.next_u64());
+                check(
+                    ListEdit::swap(len, &mut rng).unwrap(),
+                    swap_distinct(&original, 0..len, &mut reference),
+                );
+                assert_eq!(rng.next_u64(), reference.next_u64());
+            }
+            let count = reference.random_range(0..5);
+            let repeated = repeat_insert(&original, 0..len, count, &mut reference);
+            assert_eq!(repeated.len(), len + count);
+            let edit = ListEdit::repeat(len, 0..5, &mut rng);
+            if count == 0 {
+                assert_eq!(edit, None);
+                assert_eq!(repeated, original);
+            } else {
+                check(edit.unwrap(), repeated);
+            }
+            assert_eq!(rng.next_u64(), reference.next_u64());
         }
     }
+}
+
+#[test]
+fn zero_copies_skip_without_drawing_a_position() {
+    let mut rng = Runner::seeded([8; 32]);
+    let mut reference = Runner::seeded([8; 32]);
+    let mut repeat = |repeat_count| {
+        ListMutator {
+            repeat_count,
+            ..ListMutator::default()
+        }
+        .mutate_with::<_, ()>(
+            ListMutation::Repeat,
+            &[1, 2],
+            None,
+            &mut rng,
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+        )
+        .unwrap()
+    };
+    assert_eq!(repeat(0..0), None);
+    assert_eq!(repeat(0..1), None);
+    assert_eq!(reference.random_range(0..1usize), 0);
+    assert_eq!(rng.next_u64(), reference.next_u64());
 }
 
 #[test]

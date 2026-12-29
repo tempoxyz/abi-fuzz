@@ -1,7 +1,9 @@
 # Mutating a sequence with one worker
 
-On an owned vector, `SeqMutator::mutate_sequence` lets one worker generate
-calls, mutate items and supply random draws.
+On a borrowed slice, `ListMutator::mutate` picks the operation. Use
+`mutate_with` if you already chose one. On an owned vector,
+`SeqMutator::mutate_sequence` lets one worker generate calls, mutate items
+and supply random draws.
 
 | Strategy | When to use it | Result |
 |---|---|---|

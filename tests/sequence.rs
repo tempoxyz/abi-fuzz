@@ -141,18 +141,6 @@ impl DonorPool<usize> for Pool {
 }
 
 #[test]
-fn zero_copies_are_skipped() {
-    let mut list = ListMutator {
-        repeat_count: 0..1,
-        ..ListMutator::new(&[(Repeat, 1)])
-    };
-    let mut input = vec![1, 2, 3];
-    let mut worker = Worker::new(0, vec![]);
-    assert_eq!(list.mutate_sequence(&mut input, &mut worker), Ok(None));
-    assert_eq!(input, [1, 2, 3]);
-}
-
-#[test]
 fn splices_reach_the_last_item_of_both_sides() {
     let mut pool = Pool {
         calls: 0,
@@ -202,14 +190,28 @@ fn edits_that_reproduce_the_input_are_skipped(
         donors: &mut pool,
     };
     let mut worker = Worker::new(0, vec![]);
-    let mut skipped = false;
+    let mut rng = Runner::seeded([0; 32]);
+    let (mut skipped, mut slice_skipped) = (false, false);
     for _ in 0..64 {
         let mut input = original.to_vec();
         let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
         assert_eq!(edit.is_some(), input != original, "{input:?}");
         skipped |= edit.is_none();
+        let list = strategy
+            .list
+            .mutate_with::<_, ()>(
+                op,
+                original,
+                donor,
+                &mut rng,
+                |_| unreachable!(),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_ne!(list.as_deref(), Some(original));
+        slice_skipped |= list.is_none();
     }
-    assert!(skipped);
+    assert!(skipped && slice_skipped);
 }
 
 #[test]
@@ -253,22 +255,33 @@ fn crossovers_propagate_lookup_errors_and_handle_missing_donors() {
             Err("lookup")
         );
         assert_eq!(input, [1, 2, 3]);
-        let mut mutate = |donor| {
+        for donor in [None, Some(&[][..]), Some(&[9, 8][..])] {
             strategy.donors.donor = Ok(donor);
+            let mut control = Runner::seeded([7; 32]);
+            let mut worker = Worker::new(7, vec![]);
             let mut input = vec![1, 2, 3];
-            let edit = strategy.mutate_sequence(&mut input, &mut Worker::new(7, vec![]));
-            (edit.unwrap(), input)
-        };
-        let own = mutate(Some(&[1, 2, 3]));
-        let expected = if op == Splice {
-            assert_eq!(own, (Some(SeqEdit::Splice), vec![3]));
-            own
-        } else {
-            assert_eq!(own, (Some(SeqEdit::Interleave), vec![1, 2, 3]));
-            (None, vec![1, 2, 3])
-        };
-        assert_eq!(mutate(None), expected);
-        assert_eq!(mutate(Some(&[])), expected);
+            let expected = strategy
+                .list
+                .mutate::<_, ()>(
+                    &input,
+                    donor,
+                    &mut control,
+                    |_| unreachable!(),
+                    |_, _| unreachable!(),
+                )
+                .unwrap();
+            let edit = strategy.mutate_sequence(&mut input, &mut worker).unwrap();
+            let skipped = op == Interleave && donor.is_none_or(<[_]>::is_empty);
+            assert!(matches!(
+                (op, edit, skipped),
+                (Splice, Some(SeqEdit::Splice), false)
+                    | (Interleave, Some(SeqEdit::Interleave), false)
+                    | (Interleave, None, true)
+            ));
+            assert_eq!(expected.is_none(), skipped);
+            assert_eq!(input, expected.map_or(vec![1, 2, 3], |result| result.list));
+            assert_eq!(worker.rng.next_u64(), control.next_u64());
+        }
         assert_eq!(strategy.donors.calls, 4);
     }
 }
