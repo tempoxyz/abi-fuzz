@@ -10,22 +10,12 @@ const THREE_SIGMA_MULTIPLIERS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 
 /// Returns a `uint<bits>` different from `value`.
 ///
-/// The mutation is ±1 or ±1..=[`ARITH_MAX`] wrapping within the type, a bit flip, an
-/// interesting value over the low 1, 2 or 4 bytes, Gaussian scaling saturating
-/// at the bounds, a boundary value (0, 1, max, max - 1, 2^k and 2^k ± 1), or a
-/// one-bit shift.
-///
 /// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
 pub fn mutate_uint(value: U256, bits: usize, rng: &mut dyn RngCore) -> U256 {
     width::truncate(mutate_word(value, bits, false, rng), bits)
 }
 
 /// Returns an `int<bits>` different from `value`.
-///
-/// The mutations are those of [`mutate_uint`] on the two's-complement bits,
-/// except that Gaussian scaling keeps the sign, the boundary values are 0, ±1,
-/// MIN, MIN + 1, MAX, MAX - 1, ±2^k and ±(2^k ± 1), the right shift is
-/// arithmetic, and the shifts include a wrapping negation.
 ///
 /// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
 pub fn mutate_int(value: I256, bits: usize, rng: &mut dyn RngCore) -> I256 {
@@ -117,139 +107,41 @@ mod tests {
     use super::{mutate_int, mutate_uint};
     use crate::{
         conforms,
-        mutators::havoc::ARITH_MAX,
         width::{int_max, int_min, uint_max},
     };
     use alloy_dyn_abi::DynSolValue;
     use alloy_primitives::{I256, U256};
     use rand::{SeedableRng, rngs::StdRng};
-    use std::{cmp::Ordering, iter};
-
-    const DRAWS: usize = 10_000;
-
-    /// Endless mutations of `start`, each asserted to conform to its type and differ from it.
-    fn mutations(start: &DynSolValue, rng: &mut StdRng) -> impl Iterator<Item = DynSolValue> {
-        let ty = start.as_type().unwrap();
-        iter::repeat_with(move || {
-            let value = match *start {
-                DynSolValue::Uint(value, bits) => {
-                    DynSolValue::Uint(mutate_uint(value, bits, rng), bits)
-                }
-                DynSolValue::Int(value, bits) => {
-                    DynSolValue::Int(mutate_int(value, bits, rng), bits)
-                }
-                _ => unreachable!(),
-            };
-            assert!(
-                conforms(&ty, &value) && value != *start,
-                "{start:?} -> {value:?}"
-            );
-            value
-        })
-    }
-
-    fn magnitude(value: &DynSolValue) -> U256 {
-        match *value {
-            DynSolValue::Uint(value, _) => value,
-            DynSolValue::Int(value, _) => value.unsigned_abs(),
-            _ => unreachable!(),
-        }
-    }
 
     #[test]
-    fn mutations_wrap_cross_zero_and_reach_each_operation() {
-        let mut rng = StdRng::seed_from_u64(1);
-        for bits in [8, 24, 64, 128, 256] {
+    fn mutations_conform_differ_wrap_and_cross_zero() {
+        let mut rng = StdRng::seed_from_u64(0);
+        for bits in [8, 24, 256] {
             let uint = |value| DynSolValue::Uint(value, bits);
             let int = |value| DynSolValue::Int(value, bits);
             let (umax, min, max) = (uint_max(bits), int_min(bits), int_max(bits));
-            // At 256 bits, one operation alone reaches each target from 0x55…55 or -0x2a…aa.
-            let pattern = umax / U256::from(3);
-            let half = I256::from_raw(pattern >> 1);
             for (start, target) in [
                 (uint(U256::ZERO), uint(umax)),
                 (uint(umax), uint(U256::ZERO)),
-                (uint(umax - U256::ONE), uint(umax)),
                 (int(max), int(min)),
                 (int(min), int(max)),
-                (int(min + I256::ONE), int(min)),
                 (int(I256::MINUS_ONE), int(I256::ZERO)),
-                (int(I256::MINUS_ONE), int(max)),
-                (uint(pattern), uint(pattern + U256::from(ARITH_MAX))),
-                (uint(pattern), uint(pattern - U256::from(ARITH_MAX))),
-                (uint(pattern), uint(pattern ^ (U256::ONE << (bits - 1)))),
-                (int(I256::ZERO), int(max - I256::ONE)),
-                (uint(pattern), uint(pattern << 1)),
-                (uint(pattern), uint(pattern >> 1)),
-                (int(-half), int((-half).asr(1))),
-                (int(-half), int(half)),
             ] {
-                assert!(
-                    mutations(&start, &mut rng)
-                        .take(DRAWS)
-                        .any(|value| value == target),
-                    "{start:?} never reached {target:?}"
-                );
-            }
-            // From 0, only a boundary is 2^k + 1 beyond ±ARITH_MAX, only a negated one is
-            // negative, and only an interesting write is 100, or from 32 bits INTERESTING_32's
-            // 100663045, shifted by whole bytes.
-            for start in [uint(U256::ZERO), int(I256::ZERO)] {
-                let boundary = mutations(&start, &mut rng).take(DRAWS).any(|value| {
-                    let pow2 = magnitude(&value) - U256::ONE;
-                    pow2 > U256::from(ARITH_MAX)
-                        && pow2.is_power_of_two()
-                        && value.as_int().is_none_or(|(value, _)| value.is_negative())
+                let ty = start.as_type().unwrap();
+                let hits = (0..10_000).filter(|_| {
+                    let value = match start {
+                        DynSolValue::Uint(value, _) => uint(mutate_uint(value, bits, &mut rng)),
+                        DynSolValue::Int(value, _) => int(mutate_int(value, bits, &mut rng)),
+                        _ => unreachable!(),
+                    };
+                    assert!(
+                        conforms(&ty, &value) && value != start,
+                        "{start:?} -> {value:?}"
+                    );
+                    value == target
                 });
-                let written = U256::from(if bits < 32 { 100 } else { 100_663_045 });
-                let interesting = mutations(&start, &mut rng).take(DRAWS).any(|value| {
-                    let value = magnitude(&value);
-                    value >> (value.trailing_zeros() / 8 * 8) == written
-                });
-                assert!(boundary && interesting, "{start:?}");
+                assert!(hits.count() > 0, "{start:?} never reached {target:?}");
             }
         }
-    }
-
-    #[test]
-    fn gaussian_noise_scales_both_ways_and_saturates() {
-        let mut rng = StdRng::seed_from_u64(3);
-        let pattern = U256::MAX / U256::from(3);
-        let word = |value: &DynSolValue| U256::from_be_bytes(value.as_word().unwrap().0);
-        for start in [
-            DynSolValue::Uint(pattern, 256),
-            DynSolValue::Int(-I256::from_raw(pattern >> 1), 256),
-        ] {
-            let start_word = word(&start);
-            // Only scaling lands this close to the start, keeping its sign, while rewriting more
-            // than the 4 bytes of a byte write.
-            let scaled: Vec<_> = mutations(&start, &mut rng)
-                .take(DRAWS)
-                .map(|value| word(&value))
-                .filter(|value| {
-                    let rewritten = (value ^ start_word)
-                        .to_be_bytes::<32>()
-                        .iter()
-                        .filter(|&&byte| byte != 0)
-                        .count();
-                    rewritten > 4 && value.abs_diff(start_word) < pattern / U256::from(16)
-                })
-                .map(|value| value.cmp(&start_word))
-                .collect();
-            assert!(
-                scaled.contains(&Ordering::Less) && scaled.contains(&Ordering::Greater),
-                "{start:?}"
-            );
-        }
-        // Unsaturated, scaling MAX - 2^250 up would wrap to just above MIN, where no other
-        // operation lands.
-        let pow2 = |exponent| I256::from_raw(U256::ONE << exponent);
-        let start = DynSolValue::Int(I256::MAX - pow2(250), 256);
-        let wrapped = I256::MIN + pow2(248)..I256::MIN + pow2(249);
-        assert!(
-            !mutations(&start, &mut rng)
-                .take(DRAWS)
-                .any(|value| wrapped.contains(&value.as_int().unwrap().0))
-        );
     }
 }

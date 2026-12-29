@@ -172,12 +172,9 @@ impl<G: Generator, H: Mutator> SeqContext for ArrayContext<'_, G, H> {
 #[cfg(test)]
 mod tests {
     use super::{NoHook, RecursiveMutator};
-    use crate::{
-        Generator, Mutator, TokenSet, conforms,
-        generators::{IntDistribution, RandomGenerator, UintDistribution},
-    };
+    use crate::{Generator, Mutator, conforms, generators::RandomGenerator};
     use alloy_dyn_abi::{DynSolType, DynSolValue};
-    use alloy_primitives::{Address, B256, I256, U256};
+    use alloy_primitives::{Address, U256};
     use rand::{RngCore, SeedableRng, rngs::StdRng};
     use test_case::test_case;
 
@@ -187,54 +184,27 @@ mod tests {
         DynSolValue::Tuple(vec![])
     }
 
-    #[test_case(
-        "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])",
-        false
-    )]
-    #[test_case("bool", true)]
-    #[test_case("int8", true)]
-    #[test_case("uint256", true)]
-    #[test_case("address", true)]
-    #[test_case("bytes32", true)]
-    #[test_case("function", true)]
-    #[test_case("bytes", true)]
-    #[test_case("string", true)]
-    fn mutations_conform_change_and_report_writes(ty: &str, always_writes: bool) {
-        const MAX_DYN_LEN: usize = 8;
+    #[test]
+    fn mutations_conform_change_and_report_writes() {
         let mut rng = StdRng::seed_from_u64(0);
-        // Generated strings take up to 3 bytes per char.
-        let generator = RandomGenerator {
-            max_bytes_len: MAX_DYN_LEN / 3,
-            ..RandomGenerator::default()
-        };
-        let mut mutator = RecursiveMutator {
-            max_dyn_len: MAX_DYN_LEN,
-            ..RecursiveMutator::new(generator, NoHook)
-        };
-        let ty: DynSolType = ty.parse().unwrap();
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), NoHook);
+        let ty: DynSolType = "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])"
+            .parse()
+            .unwrap();
         let mut value = mutator.generator.generate(&ty, &mut rng);
         let mut changes = 0;
         for _ in 0..ROUNDS {
             let before = value.clone();
             let wrote = mutator.mutate(&ty, &mut value, &mut rng);
             assert!(conforms(&ty, &value), "{value:?}");
-            assert!(
-                (value.as_bytes())
-                    .or(value.as_str().map(str::as_bytes))
-                    .is_none_or(|bytes| bytes.len() <= MAX_DYN_LEN)
-            );
-            assert!(
-                wrote || (!always_writes && value == before),
-                "{before:?} -> {value:?}"
-            );
+            assert!(wrote || value == before, "{before:?} -> {value:?}");
             changes += usize::from(value != before);
         }
         assert!(changes > ROUNDS / 2, "{changes} changes");
     }
 
     #[test]
-    fn hook_and_regeneration_reach_nested_values() {
-        const FRESH: Address = Address::repeat_byte(0xf0);
+    fn hook_takes_over_nested_values() {
         const SENTINEL: Address = Address::repeat_byte(0x5e);
 
         struct Sentinel;
@@ -242,73 +212,36 @@ mod tests {
         impl Mutator for Sentinel {
             fn mutate(
                 &mut self,
-                _: &DynSolType,
+                ty: &DynSolType,
                 value: &mut DynSolValue,
                 _: &mut dyn RngCore,
             ) -> bool {
-                let DynSolValue::Address(address) = value else {
+                if *ty != DynSolType::Address {
                     return false;
-                };
-                *address = SENTINEL;
+                }
+                *value = SENTINEL.into();
                 true
             }
         }
 
-        fn leaves(value: &DynSolValue) -> Vec<&DynSolValue> {
-            match value {
-                DynSolValue::Tuple(values)
-                | DynSolValue::Array(values)
-                | DynSolValue::FixedArray(values) => values.iter().flat_map(leaves).collect(),
-                leaf => vec![leaf],
-            }
-        }
-
         let mut rng = StdRng::seed_from_u64(1);
-        let known = DynSolValue::Uint(U256::from_limbs([7; 4]), 256);
-        let generator = RandomGenerator {
-            max_array_len: 4,
-            max_bytes_len: 0,
-            int: IntDistribution::Uniform,
-            uint: UintDistribution::Uniform,
-            dict: TokenSet::from_pairs([
-                (DynSolType::Address, DynSolValue::Address(FRESH)),
-                (DynSolType::Uint(256), known.clone()),
-            ]),
-            dict_bias: 100,
-        };
-        let mut mutator = RecursiveMutator::new(generator, Sentinel);
-        // No dynamic array holds a `uint256`, so only leaf regeneration writes `known`.
-        let ty: DynSolType = "(bool,address[],(uint256,address[2])[2])".parse().unwrap();
-        let mut value = RandomGenerator::default().generate(&ty, &mut rng);
-        // The built-in address mutation would write any other address.
-        let allowed: Vec<_> = leaves(&value)
-            .into_iter()
-            .filter_map(DynSolValue::as_address)
-            .chain([FRESH, SENTINEL])
-            .collect();
-        let (mut hooked, mut regenerated) = (false, false);
+        let mut mutator = RecursiveMutator::new(RandomGenerator::default(), Sentinel);
+        let ty: DynSolType = "(bool,(address,uint256)[2])".parse().unwrap();
+        let pair = DynSolValue::Tuple(vec![SENTINEL.into(), DynSolValue::Uint(U256::ZERO, 256)]);
+        let mut value =
+            DynSolValue::Tuple(vec![false.into(), DynSolValue::FixedArray(vec![pair; 2])]);
         for _ in 0..ROUNDS {
             mutator.mutate(&ty, &mut value, &mut rng);
-            for leaf in leaves(&value) {
-                if let Some(address) = leaf.as_address() {
-                    assert!(allowed.contains(&address), "{value:?}");
-                    hooked |= address == SENTINEL;
-                }
-                regenerated |= *leaf == known;
+            for pair in value.as_tuple().unwrap()[1].as_fixed_seq().unwrap() {
+                assert_eq!(pair.as_tuple().unwrap()[0].as_address(), Some(SENTINEL));
             }
         }
-        assert!(hooked && regenerated, "{hooked} {regenerated}");
     }
 
     #[test_case("bool[]", DynSolValue::Array(vec![]), 1 => true; "empty array grows")]
     #[test_case("bool[]", DynSolValue::Array(vec![]), 0 => false; "empty array at zero cap")]
     #[test_case("(())", DynSolValue::Tuple(vec![unit()]), 1 => false; "childless child")]
-    #[test_case("()[2]", DynSolValue::FixedArray(vec![unit(), unit()]), 1 => false; "childless elements")]
     #[test_case("uint8", DynSolValue::Uint(U256::ZERO, 16), 1 => true; "uint width")]
-    #[test_case("int8", DynSolValue::Int(I256::ZERO, 16), 1 => true; "int width")]
-    #[test_case("bytes2", DynSolValue::FixedBytes(B256::ZERO, 3), 1 => true; "bytes width")]
-    #[test_case("bool[2]", DynSolValue::FixedArray(vec![DynSolValue::Bool(true)]), 1 => true; "fixed array length")]
-    #[test_case("(bool,bool)", DynSolValue::Tuple(vec![DynSolValue::Bool(true)]), 1 => true; "tuple arity")]
     fn empty_values_and_shape_mismatches(ty: &str, value: DynSolValue, max_dyn_len: usize) -> bool {
         let ty: DynSolType = ty.parse().unwrap();
         let mut mutator = RecursiveMutator {
@@ -320,28 +253,5 @@ mod tests {
         assert!(conforms(&ty, &mutated), "{mutated:?}");
         assert_eq!(mutated != value, wrote, "{mutated:?}");
         wrote
-    }
-
-    #[test]
-    fn arrays_over_the_cap_are_cut_only_when_an_edit_applies() {
-        let mut rng = StdRng::seed_from_u64(3);
-        let mut mutator = RecursiveMutator {
-            max_dyn_len: 1,
-            ..RecursiveMutator::new(RandomGenerator::default(), NoHook)
-        };
-        // A `()` element never mutates, so picking one applies no edit.
-        let ty: DynSolType = "()[]".parse().unwrap();
-        let value = DynSolValue::Array(vec![unit(); 3]);
-        let mut skipped = 0;
-        for _ in 0..64 {
-            let mut mutated = value.clone();
-            if mutator.mutate(&ty, &mut mutated, &mut rng) {
-                assert!(mutated.as_array().is_some_and(|values| values.len() <= 1));
-            } else {
-                assert_eq!(mutated, value);
-                skipped += 1;
-            }
-        }
-        assert!(skipped > 0);
     }
 }

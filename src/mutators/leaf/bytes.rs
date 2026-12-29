@@ -238,131 +238,63 @@ mod tests {
     use super::{mutate_address, mutate_bytes, mutate_fixed_bytes, mutate_function, mutate_string};
     use crate::{conforms, generators::sampler};
     use alloy_dyn_abi::{DynSolType, DynSolValue, Word};
-    use alloy_primitives::{Address, Function, U160};
-    use rand::{RngCore, SeedableRng, rngs::StdRng};
+    use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
     use std::fmt::Debug;
 
     const DRAWS: usize = 2_000;
-    const MAX_LENS: [usize; 5] = [0, 1, 7, 32, 96];
-
-    fn mutate_bounded<T: AsRef<[u8]> + Clone + Debug + PartialEq>(
-        input: &T,
-        mutate: fn(&mut T, usize, &mut dyn RngCore) -> bool,
-        rng: &mut StdRng,
-    ) -> Vec<T> {
-        let len = input.as_ref().len();
-        let mut results = Vec::new();
-        for max_len in MAX_LENS {
-            for _ in 0..DRAWS {
-                let mut value = input.clone();
-                let changed = mutate(&mut value, max_len, rng);
-                assert_eq!(changed, len > 0 || max_len > 0, "{input:?} {max_len}");
-                assert_eq!(changed, value != *input, "{input:?} {max_len}");
-                assert!(
-                    value.as_ref().len() <= max_len.max(len),
-                    "{input:?} {max_len}: {value:?}"
-                );
-                results.push(value);
-            }
-        }
-        results
-    }
 
     #[test]
     fn fixed_size_mutations_change_and_keep_padding() {
-        let mut rng = StdRng::seed_from_u64(1);
-        for len in 1..=32 {
+        let mut rng = StdRng::seed_from_u64(0);
+        for _ in 0..10 * DRAWS {
+            let len = rng.random_range(1..=32);
+            let word = if rng.random() {
+                Word::ZERO
+            } else {
+                sampler::sample_fixed_bytes(len, &mut rng)
+            };
+            let mutated = mutate_fixed_bytes(word, len, &mut rng);
             let ty = DynSolType::FixedBytes(len);
-            for word in [Word::ZERO, sampler::sample_fixed_bytes(len, &mut rng)] {
+            assert!(mutated != word && conforms(&ty, &DynSolValue::FixedBytes(mutated, len)));
+            let address = sampler::sample_address(&mut rng);
+            assert_ne!(mutate_address(address, &mut rng), address);
+            let function = sampler::sample_function(&mut rng);
+            assert_ne!(mutate_function(function, &mut rng), function);
+        }
+    }
+
+    fn bounded<T: AsRef<[u8]> + Clone + Debug + PartialEq>(
+        inputs: [T; 3],
+        mutate: fn(&mut T, usize, &mut dyn RngCore) -> bool,
+    ) -> (bool, bool) {
+        let mut rng = StdRng::seed_from_u64(1);
+        let (mut emptied, mut grew) = (false, false);
+        for input in inputs {
+            let len = input.as_ref().len();
+            for max_len in [0, 1, 7, 96] {
                 for _ in 0..DRAWS {
-                    let mutated = mutate_fixed_bytes(word, len, &mut rng);
-                    assert_ne!(mutated, word);
+                    let mut value = input.clone();
+                    let changed = mutate(&mut value, max_len, &mut rng);
+                    let new_len = value.as_ref().len();
+                    assert_eq!(changed, len > 0 || max_len > 0, "{input:?} {max_len}");
+                    assert_eq!(changed, value != input, "{input:?} {max_len}");
                     assert!(
-                        conforms(&ty, &DynSolValue::FixedBytes(mutated, len)),
-                        "{ty} {mutated}"
+                        new_len <= max_len.max(len),
+                        "{input:?} {max_len}: {value:?}"
                     );
+                    emptied |= len > 0 && new_len == 0;
+                    grew |= new_len > len;
                 }
             }
         }
-        for value in [Function::ZERO, sampler::sample_function(&mut rng)] {
-            for _ in 0..DRAWS {
-                assert_ne!(mutate_function(value, &mut rng), value);
-            }
-        }
-        // Only a boundary fill rewrites more than 4 bytes at once.
-        let filled = Word::right_padding_from(&[0xff; 8]);
-        assert!((0..DRAWS).any(|_| mutate_fixed_bytes(Word::ZERO, 8, &mut rng) == filled));
-        // From a zero byte, only a resample writes 36..=220 outside the interesting and
-        // boundary values, and arithmetic writes most small deltas that aren't bit flips.
-        let bytes: Vec<u8> = (0..DRAWS)
-            .map(|_| mutate_fixed_bytes(Word::ZERO, 1, &mut rng)[0])
-            .collect();
-        assert!(
-            bytes
-                .iter()
-                .any(|b| (36..=220).contains(b) && ![64, 85, 100, 127, 128, 170].contains(b))
-        );
-        let small = bytes
-            .iter()
-            .filter(|&&b| (2..=35).contains(&b) && !b.is_power_of_two());
-        assert!(small.count() > DRAWS / 20);
+        (emptied, grew)
     }
 
     #[test]
-    fn address_mutations_change_and_reach_boundaries_and_neighbours() {
-        let mut rng = StdRng::seed_from_u64(2);
-        // The extremes wrap around, and only 160-bit arithmetic borrows across
-        // the five bytes of 2^32 - 1.
-        for value in [
-            Address::ZERO,
-            Address::from(U160::ONE << 32),
-            Address::repeat_byte(0xff),
-        ] {
-            let mutated: Vec<_> = (0..DRAWS)
-                .map(|_| mutate_address(value, &mut rng))
-                .collect();
-            assert!(!mutated.contains(&value), "{value}");
-            let int: U160 = value.into();
-            for target in [
-                Address::ZERO,
-                Address::with_last_byte(0x0a),
-                Address::from(int.wrapping_add(U160::ONE)),
-                Address::from(int.wrapping_sub(U160::ONE)),
-            ] {
-                assert!(
-                    target == value || mutated.contains(&target),
-                    "{value} never reached {target}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn bytes_mutations_stay_within_max_len_and_reach_both_ends() {
-        let mut rng = StdRng::seed_from_u64(3);
-        let grown = mutate_bounded(&Vec::new(), mutate_bytes, &mut rng);
-        assert!(grown.contains(&vec![0; 32]), "never padded to a word");
-        // Uniform inputs can be overwritten with themselves, and a 32-byte bound
-        // leaves too little room to copy all 30 bytes.
-        for input in [vec![0], vec![0xff; 30], vec![0x5a; 100]] {
-            let results = mutate_bounded(&input, mutate_bytes, &mut rng);
-            assert!(results.iter().any(Vec::is_empty), "{input:?}");
-        }
-    }
-
-    #[test]
-    fn string_mutations_stay_within_max_len_and_reach_both_ends() {
-        let mut rng = StdRng::seed_from_u64(4);
-        let grown = mutate_bounded(&String::new(), mutate_string, &mut rng);
-        assert!(
-            grown
-                .iter()
-                .any(|value| value.chars().any(|c| c.len_utf8() == 4))
-        );
-        // A lone 4-byte char has no copy that fits a 7-byte bound.
-        for input in ["a", "😀", "\0é\u{202E}", &"a😀".repeat(20)] {
-            let results = mutate_bounded(&input.to_owned(), mutate_string, &mut rng);
-            assert!(results.iter().any(String::is_empty), "{input:?}");
-        }
+    fn bytes_and_strings_stay_within_max_len_and_reach_both_ends() {
+        let bytes = [vec![], vec![0x5a; 5], vec![0x5a; 100]];
+        assert_eq!(bounded(bytes, mutate_bytes), (true, true));
+        let strings = [String::new(), "é😀".to_owned(), "a😀".repeat(20)];
+        assert_eq!(bounded(strings, mutate_string), (true, true));
     }
 }

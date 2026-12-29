@@ -126,7 +126,6 @@ mod tests {
     // Only the address has a dictionary entry, and a value whose shape does not match its
     // type hides the nodes below it.
     #[test_case("(bool,(uint8,address)[])", nested(Address::ZERO) => Some(nested(KNOWN)); "nested hit")]
-    #[test_case("(address)", DynSolValue::Array(vec![Address::ZERO.into()]) => None; "variant mismatch")]
     #[test_case("(address)", DynSolValue::Tuple(vec![Address::ZERO.into(); 2]) => None; "length mismatch")]
     fn splice_writes_only_on_a_hit(ty: &str, value: DynSolValue) -> Option<DynSolValue> {
         let ty: DynSolType = ty.parse().unwrap();

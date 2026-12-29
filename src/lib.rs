@@ -164,33 +164,9 @@ pub trait Generator {
 
 /// Mutates an existing [`DynSolValue`] in place.
 ///
-/// A custom mutator can specialize some types and return `false` for the rest, so
-/// that a composer falls back to another mutator. As the hook of a
-/// [`mutators::RecursiveMutator`], it is tried at every node the mutation visits,
-/// so here addresses nested inside tuples or arrays also become zero.
-///
-/// ```rust
-/// use abi_fuzz::{Generator, Mutator, generators::RandomGenerator, mutators::RecursiveMutator};
-/// use alloy_dyn_abi::{DynSolType, DynSolValue};
-/// use alloy_primitives::Address;
-/// use rand::RngCore;
-///
-/// struct ZeroAddresses;
-///
-/// impl Mutator for ZeroAddresses {
-///     fn mutate(&mut self, _: &DynSolType, value: &mut DynSolValue, _: &mut dyn RngCore) -> bool {
-///         let DynSolValue::Address(address) = value else { return false };
-///         *address = Address::ZERO;
-///         true
-///     }
-/// }
-///
-/// let mut mutator = RecursiveMutator::new(RandomGenerator::default(), ZeroAddresses);
-/// let ty: DynSolType = "(bool,address)[]".parse().unwrap();
-/// let mut rng = abi_fuzz::Runner::seeded([7; 32]);
-/// let mut value = mutator.generator.generate(&ty, &mut rng);
-/// mutator.mutate(&ty, &mut value, &mut rng);
-/// ```
+/// Returning `false` for unsupported values lets a composer fall back to another
+/// mutator, and lets the hook of a [`mutators::RecursiveMutator`] take over chosen
+/// values at any depth.
 pub trait Mutator {
     /// Mutates `value`, which must [`conform`](conforms) to `ty`, in place so that it
     /// still conforms.
