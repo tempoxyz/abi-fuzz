@@ -40,10 +40,7 @@ pub fn mutate_address(value: Address, rng: &mut dyn RngCore) -> Address {
     mutated
 }
 
-/// Returns a `bytes<len>` word different from `word`, zero past its first
-/// `len` bytes.
-///
-/// `word` must be zero past its first `len` bytes, and `len` must be in `1..=32`.
+/// Returns a `bytes<len>` other than `word`, which must be zero past `len` (`1..=32`) bytes.
 pub fn mutate_fixed_bytes(mut word: Word, len: usize, rng: &mut dyn RngCore) -> Word {
     mutate_fixed(&mut word[..len], rng);
     word
@@ -55,15 +52,12 @@ pub fn mutate_function(mut value: Function, rng: &mut dyn RngCore) -> Function {
     value
 }
 
-/// Mutates `bytes` in place, never growing it past `max_len`.
-///
-/// Returns `false`, leaving `bytes` unchanged, only when no mutation can change
-/// it: it is empty and `max_len` is zero.
+/// Mutates `bytes` in place without growing it past `max_len`. Returns `false`, leaving it
+/// untouched, only if it is empty and `max_len` is zero.
 pub fn mutate_bytes(bytes: &mut Vec<u8>, max_len: usize, rng: &mut dyn RngCore) -> bool {
     let len = bytes.len();
     let room = max_len.saturating_sub(len);
-    // Ops 0 and 1 only grow `bytes`, op 2 also needs a byte, and ops 3..7 need
-    // a byte and never grow it.
+    // Ops 0 and 1 grow, op 2 grows from a byte, and ops 3..7 need a byte and never grow.
     let ops = match (len, room) {
         (0, 0) => return false,
         (0, _) => 0..2,
@@ -107,15 +101,12 @@ pub fn mutate_bytes(bytes: &mut Vec<u8>, max_len: usize, rng: &mut dyn RngCore) 
     true
 }
 
-/// Mutates `value` in place, never growing it past `max_len` bytes of UTF-8.
-///
-/// Returns `false`, leaving `value` unchanged, only when no mutation can change
-/// it: it is empty and `max_len` is zero.
+/// Mutates `value` in place without growing it past `max_len` UTF-8 bytes. Returns `false`,
+/// leaving it untouched, only if it is empty and `max_len` is zero.
 pub fn mutate_string(value: &mut String, max_len: usize, rng: &mut dyn RngCore) -> bool {
     let len = value.len();
     let room = max_len.saturating_sub(len);
-    // Op 0 only grows `value`, op 1 also needs a char, and ops 2..5 need a char
-    // and never grow it.
+    // Op 0 grows, op 1 grows from a char, and ops 2..5 need a char and never grow.
     let ops = match (len, room) {
         (0, 0) => return false,
         (0, _) => 0..1,
@@ -193,8 +184,7 @@ fn mutate_fixed(bytes: &mut [u8], rng: &mut dyn RngCore) {
     }
 }
 
-/// Fills `bytes` with all `0x00`, all `0xff` or random bytes, returning
-/// whether any byte changed.
+/// Fills `bytes` with `0x00`, `0xff` or random bytes, returning whether any changed.
 fn overwrite(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
     let fill = [Some(0x00), Some(0xff), None][rng.random_range(0..3)];
     let mut changed = false;
@@ -205,16 +195,14 @@ fn overwrite(bytes: &mut [u8], rng: &mut dyn RngCore) -> bool {
     changed
 }
 
-/// A random non-empty range of at most `max_count` indices in `0..len`.
-/// Both `len` and `max_count` must be nonzero.
+/// A random non-empty range of at most `max_count` indices in `0..len`; both must be nonzero.
 fn sample_range(len: usize, max_count: usize, rng: &mut dyn RngCore) -> Range<usize> {
     let count = rng.random_range(1..=len.min(max_count));
     let start = rng.random_range(0..=len - count);
     start..start + count
 }
 
-/// The byte offset of the `index`-th char of `value`, or its length when
-/// `index` is its char count.
+/// The byte offset of the `index`-th char of `value`, or its length past the last char.
 fn char_start(value: &str, index: usize) -> usize {
     value
         .char_indices()
@@ -222,8 +210,7 @@ fn char_start(value: &str, index: usize) -> usize {
         .map_or(value.len(), |(start, _)| start)
 }
 
-/// A [`SPECIAL_CHARS`] entry or a random printable ASCII char, of at most
-/// `max_len` UTF-8 bytes. `max_len` must be nonzero.
+/// A [`SPECIAL_CHARS`] entry or printable ASCII char of at most `max_len` (nonzero) bytes.
 fn sample_char(max_len: usize, rng: &mut dyn RngCore) -> char {
     let special = SPECIAL_CHARS[rng.random_range(0..SPECIAL_CHARS.len())];
     if rng.random() && special.len_utf8() <= max_len {

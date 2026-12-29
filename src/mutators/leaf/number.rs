@@ -8,26 +8,20 @@ use rand::{Rng, RngCore};
 /// Three standard deviations of the Gaussian noise, as fractions of the value.
 const THREE_SIGMA_MULTIPLIERS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 
-/// Returns a `uint<bits>` different from `value`.
-///
-/// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
+/// Returns a `uint<bits>` other than `value`, which must fit in `bits` (`8..=256`, step 8).
 pub fn mutate_uint(value: U256, bits: usize, rng: &mut dyn RngCore) -> U256 {
     width::truncate(mutate_word(value, bits, false, rng), bits)
 }
 
-/// Returns an `int<bits>` different from `value`.
-///
-/// `value` must fit in `bits`, which must be a multiple of 8 in `8..=256`.
+/// Returns an `int<bits>` other than `value`, which must fit in `bits` (`8..=256`, step 8).
 pub fn mutate_int(value: I256, bits: usize, rng: &mut dyn RngCore) -> I256 {
     width::sign_extend(mutate_word(value.into_raw(), bits, true, rng), bits)
 }
 
-/// Returns a word whose low `bits` bits differ from those of `raw`, the word of
-/// a `uint<bits>` or, if `signed`, of an `int<bits>`.
+/// Returns a word whose low `bits` bits differ from `raw`'s, a uint or, if `signed`, an int.
 fn mutate_word(raw: U256, bits: usize, signed: bool, rng: &mut dyn RngCore) -> U256 {
     let magnitude_bits = bits - usize::from(signed);
-    // One past the largest magnitude: `2^bits` wraps to 0 for a uint, and
-    // `2^(bits - 1)` is the magnitude of MIN for an int.
+    // One past the largest magnitude: MIN's for an int, and wrapping to 0 for a uint256.
     let top = U256::ONE << magnitude_bits;
     // `U256` arithmetic wraps, and so does normalizing the result into the type.
     let candidate = match rng.random_range(0..7u8) {

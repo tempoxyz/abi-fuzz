@@ -15,36 +15,22 @@ use std::convert::Infallible;
 /// Default [`RecursiveMutator::max_dyn_len`], foundry's historical `MAX_ARRAY_LEN`.
 pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
-/// One in this many leaf visits regenerates the leaf, close to foundry's one in
-/// seven numeric mutations.
+/// One in this many leaf visits regenerates the leaf; foundry regenerates one in seven.
 const REGENERATE_ONE_IN: u32 = 8;
 
-/// Mutates one random node of a [`DynSolValue`] tree in place.
+/// Mutates one random node of a [`DynSolValue`] tree in place, trying `hook` first at each node.
 ///
-/// Each call walks from the root towards one random node. At every node on the
-/// way it first calls `hook`, and stops there if the hook returns `true`.
-/// Otherwise:
-///
-/// - A tuple, struct or fixed array passes the mutation to one random child, and
-///   returns `false` if it has none.
-/// - An empty dynamic array grows by one fresh element unless `max_dyn_len` is
-///   zero. Otherwise the array takes one weighted list edit, which may mutate one
-///   element, and is cut to `max_dyn_len` if the edit applied.
-/// - A leaf is replaced with a fresh value from `generator` one time in eight,
-///   which lets a dictionary-biased generator inject known values at any depth.
-///   Otherwise a `bool` flips and other leaves take the matching leaf mutation,
-///   such as [`mutate_uint`](crate::mutators::mutate_uint), with `bytes` and
-///   `string` capped at `max_dyn_len`.
-/// - A value whose shape does not match its type is replaced with a fresh value
-///   from `generator`.
+/// - A tuple, struct or fixed array mutates one random child, or returns `false` if childless.
+/// - An empty array grows by one element unless `max_dyn_len` is 0; others take one list edit.
+/// - One leaf visit in eight regenerates it from `generator`, which a dictionary can bias.
+/// - A value whose shape does not match its type is regenerated from `generator`.
 #[derive(Debug)]
 pub struct RecursiveMutator<G, H = NoHook> {
     /// Source of fresh values for regeneration and array growth.
     pub generator: G,
     /// Tried first at every node the mutation visits.
     pub hook: H,
-    /// Length past which edits never grow a dynamic array, `bytes` or `string`.
-    /// Fresh values follow the limits of `generator`.
+    /// Length edits never grow arrays, `bytes` or strings past; `generator` bounds fresh values.
     pub max_dyn_len: usize,
 }
 

@@ -162,17 +162,11 @@ pub trait Generator {
     }
 }
 
-/// Mutates an existing [`DynSolValue`] in place.
-///
-/// Returning `false` for unsupported values lets a composer fall back to another
-/// mutator, and lets the hook of a [`mutators::RecursiveMutator`] take over chosen
-/// values at any depth.
+/// Mutates an existing [`DynSolValue`] in place. Returning `false` lets a composer fall back, and
+/// a [`mutators::RecursiveMutator`] hook take over chosen values at any depth.
 pub trait Mutator {
-    /// Mutates `value`, which must [`conform`](conforms) to `ty`, in place so that it
-    /// still conforms.
-    ///
-    /// Returns `false` if `value` was left untouched, or `true` if a new value was
-    /// written (which may equal the old one).
+    /// Mutates `value`, which must [`conform`](conforms) to `ty`, so that it still conforms.
+    /// Returns `false` if it left `value` untouched; `true` means it wrote a value, maybe the same.
     fn mutate(&mut self, ty: &DynSolType, value: &mut DynSolValue, rng: &mut dyn RngCore) -> bool;
 }
 

@@ -1,24 +1,10 @@
-//! Nautilus-style typed subtree splice mutator.
-//!
-//! Walks the input value tree, picks a uniformly random node, and replaces it
-//! with a same-typed subtree drawn from a [`Dictionary`]. When the dictionary
-//! has nothing to suggest at the chosen node (`sample(ty, rng)` returns
-//! `None`), the value is left untouched and `mutate` returns `false`.
-//!
-//! Mirrors LibAFL's `NautilusSpliceMutator`:
-//! [grammartec/mutator.rs#L143](https://github.com/AFLplusplus/LibAFL/blob/main/crates/libafl/src/common/nautilus/grammartec/mutator.rs#L143).
-//!
-//! Unlike [`crate::mutators::RecursiveMutator`], this mutator does **not** invent new
-//! values out of thin air — it only splices in what the dictionary already
-//! knows. Compose the two together (e.g. via [`crate::mutators::ScheduledMutator`]) to
-//! get both "splice known good" and "perturb existing" behaviours.
+//! Nautilus-style typed subtree splice from a [`Dictionary`] (LibAFL's `NautilusSpliceMutator`).
 
 use crate::{Dictionary, Mutator};
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 
-/// Splice a same-typed subtree from a [`Dictionary`] into a uniformly random
-/// node of the input tree, leaving the value untouched on a dictionary miss.
+/// Replaces a random node with a same-typed dictionary value, or returns `false` on a miss.
 pub struct SpliceMutator<D: Dictionary> {
     /// The dictionary consulted at the chosen splice site.
     pub dict: D,
@@ -57,9 +43,8 @@ fn node_count(v: &DynSolValue) -> usize {
     1 + children.iter().map(node_count).sum::<usize>()
 }
 
-/// The node of `value` at pre-order `index`, where `value` itself is 0, with its
-/// type. Returns `None` if the walk meets a value whose shape does not match its
-/// type.
+/// The node at pre-order `index` (0 is `value`) with its type, or `None` past a value whose
+/// shape does not match its type.
 fn node_at<'a>(
     ty: &'a DynSolType,
     value: &'a mut DynSolValue,
@@ -89,8 +74,7 @@ fn node_at<'a>(
     }
 }
 
-/// The position in `values` of the child holding their pre-order node `index`,
-/// and the node's index within that child.
+/// The child of `values` holding their pre-order node `index`, and the node's index within it.
 fn locate(values: &[DynSolValue], mut index: usize) -> Option<(usize, usize)> {
     for (i, value) in values.iter().enumerate() {
         let len = node_count(value);
@@ -123,8 +107,6 @@ mod tests {
         ])
     }
 
-    // Only the address has a dictionary entry, and a value whose shape does not match its
-    // type hides the nodes below it.
     #[test_case("(bool,(uint8,address)[])", nested(Address::ZERO) => Some(nested(KNOWN)); "nested hit")]
     #[test_case("(address)", DynSolValue::Tuple(vec![Address::ZERO.into(); 2]) => None; "length mismatch")]
     fn splice_writes_only_on_a_hit(ty: &str, value: DynSolValue) -> Option<DynSolValue> {

@@ -1,17 +1,4 @@
-//! Built-in [`Mutator`] implementations.
-//!
-//! - [`RecursiveMutator`] — type-driven havoc on a [`DynSolValue`] tree, with
-//!   a hook that can take over at any node.
-//! - [`SpliceMutator`] — Nautilus-style typed subtree splice from a dictionary.
-//! - [`ScheduledMutator`] — LibAFL-style composer that picks N inner mutators
-//!   per call.
-//!
-//! All implementations are optional — bring your own by `impl Mutator for
-//! YourThing`. The leaf mutations ([`mutate_uint`], [`mutate_int`],
-//! [`mutate_address`], [`mutate_fixed_bytes`], [`mutate_function`],
-//! [`mutate_bytes`], [`mutate_string`]), the byte-level havoc primitives in
-//! [`havoc`] and the sequence-level operations in [`seq`] are reusable building
-//! blocks that any custom mutator can compose.
+//! Built-in [`Mutator`]s, and the leaf, [`havoc`] and [`seq`] building blocks for custom ones.
 
 use crate::Mutator;
 use alloy_dyn_abi::{DynSolType, DynSolValue};
@@ -35,14 +22,8 @@ pub use leaf::{
 pub use recursive::{DEFAULT_MAX_DYN_LEN, NoHook, RecursiveMutator};
 pub use splice::SpliceMutator;
 
-/// Composite mutator: apply a uniformly random number of rounds, in `rounds`,
-/// each with a uniformly random stage.
-///
-/// [`Mutator::mutate`] returns `true` if any applied stage did.
-///
-/// LibAFL's `StdScheduledMutator` in 30 lines. Build your own scheduler by
-/// implementing [`Mutator`] directly if you want weighted picks, MOpt-style
-/// learning, etc.
+/// Applies a random number of rounds in `rounds`, each with a random stage, like LibAFL's
+/// `StdScheduledMutator`. Returns whether any stage wrote.
 pub struct ScheduledMutator {
     /// Inner mutators (boxed so different concrete types can be mixed).
     pub stages: Vec<Box<dyn Mutator>>,
