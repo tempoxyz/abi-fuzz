@@ -19,7 +19,6 @@ use std::convert::Infallible;
 /// Default [`RecursiveMutator::max_dyn_len`], foundry's historical `MAX_ARRAY_LEN`.
 pub const DEFAULT_MAX_DYN_LEN: usize = 256;
 
-/// One in this many leaf visits regenerates the leaf; foundry regenerates one in seven.
 const REGENERATE_ONE_IN: u32 = 8;
 
 /// Mutates one random node of a [`DynSolValue`] tree in place, trying `hook` first at each node.
