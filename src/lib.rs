@@ -164,15 +164,13 @@ pub trait Generator {
 
 /// Mutates an existing [`DynSolValue`] in place.
 ///
-/// A mutator leaves the value untouched and returns `false` when no applicable
-/// mutation exists, so a composer can fall back to another mutator.
-///
-/// A custom mutator can specialize some types and defer the rest. As the hook of
-/// a [`mutators::RecursiveMutator`], it is tried at every node the mutation
-/// visits, so here addresses nested inside tuples or arrays also come from `known`.
+/// A custom mutator can specialize some types and return `false` for the rest, so
+/// that a composer falls back to another mutator. As the hook of a
+/// [`mutators::RecursiveMutator`], it is tried at every node the mutation visits,
+/// so here addresses nested inside tuples or arrays also come from `known`.
 ///
 /// ```rust
-/// use abi_fuzz::{Mutator, generators::RandomGenerator, mutators::RecursiveMutator};
+/// use abi_fuzz::{Generator, Mutator, generators::RandomGenerator, mutators::RecursiveMutator};
 /// use alloy_dyn_abi::{DynSolType, DynSolValue};
 /// use alloy_primitives::Address;
 /// use rand::{RngCore, seq::IndexedRandom};
@@ -194,11 +192,9 @@ pub trait Generator {
 /// let hook = KnownAddresses { known: vec![Address::repeat_byte(1)] };
 /// let mut mutator = RecursiveMutator::new(RandomGenerator::default(), hook);
 /// let ty: DynSolType = "(bool,address)[]".parse().unwrap();
-/// let mut value = DynSolValue::Array(vec![DynSolValue::Tuple(vec![
-///     false.into(),
-///     Address::ZERO.into(),
-/// ])]);
-/// mutator.mutate(&ty, &mut value, &mut abi_fuzz::Runner::seeded([7; 32]));
+/// let mut rng = abi_fuzz::Runner::seeded([7; 32]);
+/// let mut value = mutator.generator.generate(&ty, &mut rng);
+/// mutator.mutate(&ty, &mut value, &mut rng);
 /// ```
 pub trait Mutator {
     /// Mutates `value`, which must [`conform`](conforms) to `ty`, in place so that it

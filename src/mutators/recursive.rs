@@ -1,8 +1,4 @@
 //! Recursive type-driven [`Mutator`] for [`DynSolValue`].
-//!
-//! [`RecursiveMutator`] mutates one random node of a value tree in place. Its
-//! hook can take over at any node the mutation visits, e.g. to draw nested
-//! addresses from known senders.
 
 use crate::{
     Generator, Mutator,
@@ -22,8 +18,8 @@ pub const DEFAULT_MAX_ARRAY_LEN: usize = 256;
 /// Default cap on `bytes` and `string` growth.
 pub const DEFAULT_MAX_BYTES_LEN: usize = 256;
 
-/// One in this many leaf mutations regenerates the leaf. Foundry regenerates
-/// about one in seven numeric mutations.
+/// One in this many leaf visits regenerates the leaf, close to foundry's one in
+/// seven numeric mutations.
 const REGENERATE_ONE_IN: u32 = 8;
 
 /// Mutates one random node of a [`DynSolValue`] tree in place.
@@ -192,7 +188,7 @@ mod tests {
     const ROUNDS: usize = 500;
 
     #[test]
-    fn mutations_conform_and_false_leaves_the_value_untouched() {
+    fn mutations_conform_change_and_report_writes() {
         const MAX_BYTES_LEN: usize = 8;
         let mut rng = StdRng::seed_from_u64(0);
         let generator = RandomGenerator {
@@ -203,8 +199,7 @@ mod tests {
             max_bytes_len: MAX_BYTES_LEN,
             ..RecursiveMutator::new(generator, NoHook)
         };
-        // Leaves always have a mutation, so only composites may return `false`.
-        for (ty, leaf) in [
+        for (ty, always_writes) in [
             (
                 "(uint8,int256,address,bool,bytes,string,bytes3,function,uint16[],(int8,bytes2)[2],(bool,address[])[])",
                 false,
@@ -212,15 +207,18 @@ mod tests {
             ("bool", true),
             ("int8", true),
             ("uint256", true),
+            ("address", true),
             ("bytes32", true),
+            ("function", true),
             ("bytes", true),
             ("string", true),
         ] {
             let ty: DynSolType = ty.parse().unwrap();
             let mut value = mutator.generator.generate(&ty, &mut rng);
+            let mut changes = 0;
             for _ in 0..ROUNDS {
                 let before = value.clone();
-                let mutated = mutator.mutate(&ty, &mut value, &mut rng);
+                let wrote = mutator.mutate(&ty, &mut value, &mut rng);
                 assert!(conforms(&ty, &value), "{ty}: {value:?}");
                 assert!(
                     value
@@ -228,10 +226,12 @@ mod tests {
                         .is_none_or(|bytes| bytes.len() <= MAX_BYTES_LEN)
                 );
                 assert!(
-                    mutated || (!leaf && value == before),
+                    wrote || (!always_writes && value == before),
                     "{ty}: {before:?} -> {value:?}"
                 );
+                changes += usize::from(value != before);
             }
+            assert!(changes > ROUNDS / 2, "{ty}: {changes} changes");
         }
     }
 
@@ -319,7 +319,6 @@ mod tests {
                 1,
                 false,
             ),
-            // Shape mismatches are regenerated.
             ("bool[]", bool(true), 1, true),
             ("uint8", bool(true), 1, true),
             ("uint8", DynSolValue::Uint(U256::ZERO, 16), 1, true),

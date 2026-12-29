@@ -35,8 +35,8 @@ pub use leaf::{
 pub use recursive::{DEFAULT_MAX_ARRAY_LEN, DEFAULT_MAX_BYTES_LEN, NoHook, RecursiveMutator};
 pub use splice::SpliceMutator;
 
-/// Composite mutator: pick a uniformly random number of inner mutators per call,
-/// in `rounds`, and apply each at a uniformly random position.
+/// Composite mutator: apply a uniformly random number of rounds, in `rounds`,
+/// each with a uniformly random stage.
 ///
 /// [`Mutator::mutate`] returns `true` if any applied stage did.
 ///
@@ -65,12 +65,12 @@ impl Mutator for ScheduledMutator {
             return false;
         }
         let n = rng.random_range(*self.rounds.start()..=*self.rounds.end());
-        let mut mutated = false;
+        let mut wrote = false;
         for _ in 0..n {
             let i = rng.random_range(0..self.stages.len());
-            mutated |= self.stages[i].mutate(ty, value, rng);
+            wrote |= self.stages[i].mutate(ty, value, rng);
         }
-        mutated
+        wrote
     }
 }
 

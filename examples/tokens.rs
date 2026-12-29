@@ -22,7 +22,10 @@ use abi_fuzz::{
 };
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, B256, I256, U256};
-use rand::{Rng, RngCore, SeedableRng, seq::IndexedRandom};
+use rand::{
+    Rng, RngCore, SeedableRng,
+    seq::{IndexedRandom, IteratorRandom},
+};
 use rand_chacha::ChaCha12Rng;
 use std::{collections::HashMap, sync::Arc};
 
@@ -104,8 +107,8 @@ impl Tokens for InMemoryTokens {
 
 /// Adapter exposing any [`Tokens`] as an [`abi_fuzz::Dictionary`].
 ///
-/// Used to plug a token container into [`RandomGenerator::with_dict`] (leaf
-/// bias) and [`SpliceMutator::new`] (subtree splice).
+/// Used to plug a token container into [`RandomGenerator::dict`] (leaf bias)
+/// and [`SpliceMutator::new`] (subtree splice).
 pub struct TokensDict<T: Tokens>(pub T);
 
 impl<T: Tokens> Dictionary for TokensDict<T> {
@@ -165,8 +168,8 @@ impl<D: Dictionary> Mutator for TokenReplace<D> {
 /// * For `Array`, the inserted value matches the type of the array's first
 ///   element. An empty array or a dictionary miss leaves the input untouched
 ///   and returns `false`.
-/// * For `Bytes` / `String`, a `bytes1` or single-char token is required;
-///   when none is available we fall back to a random byte.
+/// * For `Bytes` / `String`, the inserted byte comes from a `bytes1` token, or
+///   is random when there is none. Strings only get ASCII characters.
 pub struct TokenInsert<D: Dictionary> {
     dict: D,
 }
@@ -206,17 +209,14 @@ impl<D: Dictionary> Mutator for TokenInsert<D> {
                 bs.insert(rng.random_range(0..=bs.len()), byte);
             }
             DynSolValue::String(s) => {
-                // ASCII-only insertion to keep round-trips deterministic.
-                let byte = byte_token(rng)
-                    .map(|b| if b.is_ascii() { b as char } else { 'a' })
-                    .unwrap_or((b'a' + (rng.next_u32() & 0x1f) as u8) as char);
-                let bytes = s.as_bytes();
-                let pos = if bytes.is_empty() {
-                    0
-                } else {
-                    rng.random_range(0..=bytes.len())
-                };
-                s.insert(pos, byte);
+                let c = byte_token(rng)
+                    .map(|b| if b.is_ascii() { char::from(b) } else { 'a' })
+                    .unwrap_or_else(|| char::from(rng.random_range(b'a'..=b'z')));
+                let pos = (0..=s.len())
+                    .filter(|&i| s.is_char_boundary(i))
+                    .choose(rng)
+                    .unwrap_or_default();
+                s.insert(pos, c);
             }
             _ => return false,
         }
@@ -465,8 +465,8 @@ fn main() {
 
     let mut current = initial;
     for step in 0..5 {
-        let mutated = scheduler.mutate(&ty, &mut current, &mut rng);
-        println!("step {step} (mutated: {mutated}): {current:?}");
+        let wrote = scheduler.mutate(&ty, &mut current, &mut rng);
+        println!("step {step} (wrote: {wrote}): {current:?}");
     }
 }
 
