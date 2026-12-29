@@ -23,6 +23,9 @@ use alloy_dyn_abi::{DynSolType, DynSolValue};
 use rand::{Rng, RngCore};
 use std::collections::HashMap;
 
+/// Width classes per integer sign: 8, 16, ..., 256 bits.
+const INT_CLASSES: usize = 32;
+
 /// A typed value oracle for [`DynSolType`].
 ///
 /// Implementors return `Some(value)` when they have a value matching `ty` to
@@ -47,27 +50,13 @@ pub trait Dictionary {
 pub struct TokenSet {
     /// Uint width classes, then int width classes, then the buckets in `types`.
     buckets: Vec<Bucket>,
+    /// Bucket index of each non-integer type.
     types: HashMap<DynSolType, usize>,
+    /// Values kept per bucket; `None` is unbounded.
     capacity: Option<usize>,
+    /// State that `restore` returns to.
     checkpoint: Option<Checkpoint>,
 }
-
-#[derive(Debug, Clone, Default)]
-struct Bucket {
-    values: Vec<DynSolValue>,
-    drop_cursor: usize,
-}
-
-#[derive(Debug, Clone)]
-struct Checkpoint {
-    /// Per bucket: length and drop cursor at the checkpoint, and overwrites since.
-    buckets: Vec<(usize, usize, usize)>,
-    /// First overwritten `(bucket, slot, value)` of each slot that existed at the checkpoint.
-    undo: Vec<(usize, usize, DynSolValue)>,
-}
-
-/// Width classes per integer sign: 8, 16, ..., 256 bits.
-const INT_CLASSES: usize = 32;
 
 impl Default for TokenSet {
     fn default() -> Self {
@@ -209,12 +198,11 @@ impl Dictionary for TokenSet {
             DynSolType::Uint(bits) => (&self.buckets[..INT_CLASSES], bits),
             DynSolType::Int(bits) => (&self.buckets[INT_CLASSES..2 * INT_CLASSES], bits),
             _ => {
-                let bucket = &self.buckets[*self.types.get(ty)?].values;
-                if bucket.is_empty() {
+                let values = &self.buckets[*self.types.get(ty)?].values;
+                if values.is_empty() {
                     return None;
                 }
-                let index = rng.random_range(0..bucket.len());
-                return Some(bucket[index].clone());
+                return Some(values[rng.random_range(0..values.len())].clone());
             }
         };
         let classes = &classes[..(bits / 8).min(INT_CLASSES)];
@@ -235,6 +223,20 @@ impl Dictionary for TokenSet {
         }
         Some(value)
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Bucket {
+    values: Vec<DynSolValue>,
+    drop_cursor: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Checkpoint {
+    /// Per bucket: length and drop cursor at the checkpoint, and overwrites since.
+    buckets: Vec<(usize, usize, usize)>,
+    /// First overwritten `(bucket, slot, value)` of each slot that existed at the checkpoint.
+    undo: Vec<(usize, usize, DynSolValue)>,
 }
 
 /// Dictionary layers searched in a random order.
