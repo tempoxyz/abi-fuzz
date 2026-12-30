@@ -31,6 +31,34 @@ pub fn deletions(len: usize) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
+/// `(group, range)` cuts over grouped items, such as transactions in blocks.
+///
+/// Each item of `groups` is `(group, len)`: a caller-chosen group identifier
+/// and its item count. Groups with no items are skipped. When more than one
+/// group has items, first try each whole group in order, then the
+/// [`deletions`] of each group's items. A lone group is never cut whole.
+///
+/// ```
+/// use abi_fuzz::shrink::block_deletions;
+///
+/// let cuts = block_deletions(vec![(0, 1), (1, 0), (2, 2)]).collect::<Vec<_>>();
+/// assert_eq!(cuts, [(0, 0..1), (2, 0..2), (2, 0..1), (2, 1..2)]);
+/// ```
+pub fn block_deletions(
+    mut groups: Vec<(usize, usize)>,
+) -> impl Iterator<Item = (usize, Range<usize>)> + Send {
+    groups.retain(|&(_, len)| len > 0);
+    let wholes = (groups.len() > 1)
+        .then(|| groups.clone())
+        .into_iter()
+        .flatten()
+        .map(|(group, len)| (group, 0..len));
+    let parts = groups
+        .into_iter()
+        .flat_map(|(group, len)| deletions(len).map(move |cut| (group, cut)));
+    wholes.chain(parts)
+}
+
 /// Keep only the steps in `0..=target` that could have influenced `target`.
 ///
 /// Each item is `(reads, writes)` - the state keys (storage slots) read and
@@ -126,6 +154,36 @@ mod tests {
                 .eq([0..5, 5..10, 0..2, 2..4, 4..6, 6..8, 8..10])
         );
         assert!(cuts.eq((0..11).map(|i| i..i + 1)));
+    }
+
+    #[test]
+    fn block_deletions_cases() {
+        let cuts = |groups: Vec<(usize, usize)>| block_deletions(groups).collect::<Vec<_>>();
+
+        assert_eq!(cuts(vec![]), []);
+        assert_eq!(cuts(vec![(0, 0), (1, 0)]), []);
+        // a lone group is never cut whole, even beside empty groups
+        assert_eq!(cuts(vec![(7, 1)]), []);
+        assert_eq!(
+            cuts(vec![(0, 0), (7, 3), (8, 0)]),
+            [(7, 0..1), (7, 1..2), (7, 2..3)]
+        );
+        // whole groups in input order, then each group's deletions
+        assert_eq!(
+            cuts(vec![(5, 2), (3, 0), (1, 4)]),
+            [
+                (5, 0..2),
+                (1, 0..4),
+                (5, 0..1),
+                (5, 1..2),
+                (1, 0..2),
+                (1, 2..4),
+                (1, 0..1),
+                (1, 1..2),
+                (1, 2..3),
+                (1, 3..4),
+            ]
+        );
     }
 
     #[test]
