@@ -4,7 +4,6 @@
 use abi_fuzz::{
     Call, Runner,
     mutators::{IdRemap, seq::ListEdit},
-    shrink::deletions,
 };
 use alloy_dyn_abi::{DynSolValue, FunctionExt, JsonAbiExt, Result};
 use alloy_json_abi::{Function, Param};
@@ -19,7 +18,7 @@ fn binding(param: &Param) -> Option<(&str, &str)> {
 fn main() -> Result<()> {
     let open = Call::try_from(Function::parse("open() returns (uint64 id)")?)?;
     let close = Call::try_from(Function::parse("close(uint64 id, uint64 amount)")?)?;
-    let mut calls: Vec<(&Call<()>, Bytes)> = vec![
+    let calls: Vec<(&Call<()>, Bytes)> = vec![
         (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
         (&open, open.encode(&DynSolValue::Tuple(vec![]))?),
         (
@@ -44,35 +43,9 @@ fn main() -> Result<()> {
     let mut replay = Contract::default();
     replay.run(&mut edited, (0..).map(|i| edit.origin(i)), &saved)?;
     assert_eq!(replay.closed, Some((U256::from(1), U256::from(2))));
-
-    // The counterexample closes an existing ID with amount 2. Try each cut
-    // from a fresh state, retaining repaired calldata only on reproduction.
-    'shrink: loop {
-        for cut in deletions(calls.len()) {
-            let sites = (0..cut.start).chain(cut.end..calls.len());
-            let mut candidate = sites.clone().map(|i| calls[i].clone()).collect::<Vec<_>>();
-            let mut replay = Contract::default();
-            let outputs = replay.run(&mut candidate, sites, &saved)?;
-            if replay
-                .closed
-                .is_some_and(|(_, amount)| amount == U256::from(2))
-            {
-                calls = candidate;
-                saved = outputs;
-                continue 'shrink;
-            }
-        }
-        break;
-    }
-    assert!(
-        calls
-            .iter()
-            .map(|(_, input)| input)
-            .eq(edited.iter().map(|(_, input)| input))
-    );
     // The amount happens to equal the old ID and must stay unchanged.
     assert_eq!(
-        calls[1].1,
+        edited[1].1,
         close.encode(&DynSolValue::Tuple(vec![1u64.into(), 2u64.into()]))?
     );
     Ok(())

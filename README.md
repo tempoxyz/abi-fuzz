@@ -93,17 +93,6 @@ IDs must be unique within a namespace, such as a contract and resource kind.
 The example matches ABI names and types as a single-contract heuristic.
 Leave ambiguous inputs unbound. A deleted producer leaves its references unchanged.
 
-## Shrink a failing sequence
-
-[`shrink::deletions`](src/shrink.rs) proposes contiguous cuts, from half the
-sequence down to individual calls. For a cut `a..b`, replay the retained
-positions `(0..a).chain(b..len)` with a fresh `IdRemap`. If the same failure
-recurs, keep the repaired calls and their outputs and restart at the new length.
-For calls grouped into blocks, [`shrink::block_deletions`](src/shrink.rs) first
-proposes dropping whole blocks, then cuts within each block.
-The [dependency example](examples/dependencies.rs) shows both mutation and shrinking.
-Your harness sets the replay budget and decides which failures match.
-
 ## Try it locally
 
 Run these commands from the repository root.
