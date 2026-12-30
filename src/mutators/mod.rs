@@ -31,6 +31,7 @@ pub use leaf::{
     mutate_uint,
 };
 pub use recursive::{DEFAULT_MAX_DYN_LEN, NoHook, RecursiveMutator};
+pub use seq::weighted_pick;
 pub use splice::SpliceMutator;
 
 /// Composite mutator: apply a uniformly random number of rounds, in `rounds`,

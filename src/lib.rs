@@ -47,7 +47,7 @@ pub mod shrink;
 mod width;
 
 pub use catalog::{Call, Catalog};
-pub use dict::{Dictionary, LayeredDict, Snapshot, TokenSet};
+pub use dict::{Dictionary, LayeredDict, TokenSet};
 
 /// Returns whether `value` is a valid ABI value of type `ty`.
 ///
