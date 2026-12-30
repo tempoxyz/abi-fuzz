@@ -20,7 +20,6 @@
 //!   plus [`mutators::havoc`] byte-level perturbations and [`mutators::seq`]
 //!   sequence-level operations. Pair [`mutators::seq::ListEdit`] with
 //!   [`mutators::IdRemap`] to repair references during replay.
-//! - [`shrink`] — deterministic deletion candidates and causal slicing for minimizing failing sequences.
 //!
 //! ```
 //! use abi_fuzz::{Call, generators::RandomGenerator};
@@ -43,7 +42,6 @@ mod catalog;
 pub mod dict;
 pub mod generators;
 pub mod mutators;
-pub mod shrink;
 mod width;
 
 pub use catalog::{Call, Catalog};
